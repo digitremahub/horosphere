@@ -27,13 +27,16 @@ function decodeProxyToken(token: string): string {
   return Buffer.from(withoutExtension, 'base64url').toString('utf8');
 }
 
-export async function GET(_req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
+export async function GET(req: NextRequest, { params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
+  const ua = req.headers.get('user-agent') ?? '';
+  console.log(`[image-proxy] hit token=${token.slice(0, 16)}… ua="${ua}"`);
 
   let target: string;
   try {
     target = decodeProxyToken(token);
   } catch {
+    console.error('[image-proxy] token invalide');
     return NextResponse.json({ error: 'Jeton invalide.' }, { status: 400 });
   }
 
@@ -41,9 +44,11 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
   try {
     parsed = new URL(target);
   } catch {
+    console.error('[image-proxy] URL cible invalide');
     return NextResponse.json({ error: 'URL invalide.' }, { status: 400 });
   }
   if (parsed.protocol !== 'https:' || parsed.hostname !== ALLOWED_HOST) {
+    console.error(`[image-proxy] hôte non autorisé: ${parsed.hostname}`);
     return NextResponse.json({ error: 'Hôte non autorisé.' }, { status: 400 });
   }
 
@@ -51,12 +56,14 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ tok
     headers: { 'user-agent': 'Mozilla/5.0 (compatible; HorosphereImageProxy/1.0)' },
   });
   if (!upstream.ok || !upstream.body) {
+    console.error(`[image-proxy] échec upstream status=${upstream.status}`);
     return NextResponse.json(
       { error: `Échec de récupération de l'image (${upstream.status}).` },
       { status: 502 }
     );
   }
 
+  console.log(`[image-proxy] succès, relai de l'image (content-length=${upstream.headers.get('content-length')})`);
   return new NextResponse(upstream.body, {
     headers: {
       'content-type': 'image/jpeg',
