@@ -7,7 +7,7 @@ const pcm16 = (f: Float32Array) => {
 };
 
 export function wav(b: AudioBuffer): Blob {
-  const g = pcm16(b.getChannelData(0)), d = pcm16(b.getChannelData(1));
+  const g = pcm16(b.getChannelData(0)), d = b.numberOfChannels > 1 ? pcm16(b.getChannelData(1)) : g;
   const v = new DataView(new ArrayBuffer(44 + g.length * 4));
   const txt = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
   txt(0, 'RIFF'); v.setUint32(4, 36 + g.length * 4, true); txt(8, 'WAVEfmt ');

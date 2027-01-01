@@ -242,6 +242,20 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!(await regler(id))) return dire('Il faut une instru sous cette voix pour régler leur équilibre.');
     dire('Voix réglée devant l’instru. « Annuler » revient en arrière.');
   });
+  /** La prise telle que le micro l'a captée, sans nettoyage ni effet. */
+  const sortirBrute = (t: Track) => essayer('Préparation de la prise', async () => {
+    const b = await engine.brut((t.clips.find((c) => c.id === clipId) ?? t.clips[0]).audioId);
+    const f = new File([wav(b)], `${t.nom.replace(/[\\/:*?"<>|]/g, '')} brute ${b.sampleRate} Hz.wav`, { type: 'audio/wav' });
+    const telecharger = () => {
+      const a = document.createElement('a'), url = URL.createObjectURL(f);
+      a.href = url; a.download = f.name; a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      dire('Prise brute téléchargée.');
+    };
+    if (!navigator.canShare?.({ files: [f] })) return telecharger();
+    try { await navigator.share({ files: [f] }); }
+    catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) telecharger(); }
+  });
   const reglerRetard = () => essayer('Écoute des bips, ne bouge pas', async () => {
     setEtat('arret');
     const s = await engine.calibrer();
@@ -418,6 +432,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     </>
                   )}
                   {bilan && <p className="petit" style={{ marginTop: 8 }}>{bilan}.</p>}
+                  {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginTop: 8 }} disabled={occupe} onClick={() => sortirBrute(voix)}>Sortir la prise brute</button>}
                 </section>
                 <section className="groupe">
                   {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginBottom: 10 }} disabled={occupe} onClick={() => reglerPiste(voix.id)}>Régler automatiquement</button>}
