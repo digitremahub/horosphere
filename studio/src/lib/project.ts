@@ -1,4 +1,5 @@
 import type { Propre } from '../audio/nettoyage.ts';
+import type { Evolutions } from './evolution.ts';
 import type { Finition, Reglages } from './presets.ts';
 import type { Gamme } from '../audio/pitch.ts';
 
@@ -37,6 +38,10 @@ export type Track = {
   place?: number;
   /** Instru : baisse pendant que la voix parle, en dB. */
   esquive?: number;
+  /** Réglages qui changent au fil du morceau ; ils remplacent alors la molette. */
+  evolutions?: Evolutions;
+  /** Instru de l'app ou fichier d'où vient le son. */
+  source?: string;
   autopitch: { actif: boolean; force: number; vitesse: number };
 };
 

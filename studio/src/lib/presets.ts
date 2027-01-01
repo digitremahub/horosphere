@@ -26,7 +26,7 @@ export type VoicePreset = {
   coupeBas: number;
   coupeHaut?: number;
   /** [fréquence Hz, gain dB, Q] */
-  eq: [number, number, number][];
+  eq: [number, number, number, ('grave' | 'medium')?][];
   air: number;
   airF?: number;
   comp: { seuil: number; ratio: number; attaque: number; relache: number; genou?: number };
@@ -157,7 +157,7 @@ type Plus = 'melange' | 'distType' | 'distTon' | 'chorus' | 'chorusVitesse' | 'c
 export type Cle = Rapide | Detail;
 export type Reglages = Partial<Record<Cle, number>>;
 
-const ECHO_MAX = 0.5, REVERB_MAX = 0.5;
+export const ECHO_MAX = 0.5, REVERB_MAX = 0.5;
 /** Au-delà, un filtre coupe-haut ne sert plus à rien : il est retiré. */
 const OUVERT = 20000;
 const arrondi = (v: number, n = 100) => Math.round(v * n) / n;
@@ -197,8 +197,8 @@ export function regler(p: VoicePreset, r?: Reglages): VoicePreset {
   if (!r) return p;
   const v = valeursDe(p, r), a = (...k: Cle[]) => k.some((x) => r[x] !== undefined);
   const q: VoicePreset = { ...p, eq: [...p.eq] };
-  if (r.grave) q.eq.push([v.graveF, r.grave, v.graveQ]);
-  if (r.medium) q.eq.push([v.mediumF, r.medium, v.mediumQ]);
+  if (r.grave) q.eq.push([v.graveF, r.grave, v.graveQ, 'grave']);
+  if (r.medium) q.eq.push([v.mediumF, r.medium, v.mediumQ, 'medium']);
   if (r.pres) q.eq.push([v.presF, r.pres, 0.8]);
   if (a(...(Object.keys(PLUS) as Plus[]))) q.plus = v;
   if (r.aigu) q.air = p.air + r.aigu;

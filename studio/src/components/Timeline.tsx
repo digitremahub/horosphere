@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { aimanter, finProjet, niveauClip, rogner } from '@/lib/edition';
-import { getPreset } from '@/lib/presets';
 import type { Clip, Project, Track } from '@/lib/project';
 
 const REGLE = 22;
@@ -328,7 +327,7 @@ export default function Timeline(props: {
       <div className="tl-noms">
         {projet.pistes.map((t, i) => (
           <button key={t.id} className="piste-nom" style={{ '--c': couleur(t, i) } as React.CSSProperties} data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
-            <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small></span>
+            <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? t.source ?? 'Instru' : 'Voix'}</small></span>
           </button>
         ))}
         {enPlus && <div className="piste-nom" style={{ '--c': rec ? '#ff4b33' : '#50232e' } as React.CSSProperties}><i /><span>{rec ? 'Prise' : 'Piste 1'}</span></div>}

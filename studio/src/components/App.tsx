@@ -2,6 +2,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { connaitre, listerProjets, sauverProjet } from '@/audio/store';
+import { BEATS } from '@/audio/beats';
+import { numeroterInstrus } from '@/lib/edition';
 import { PLANS } from '@/lib/plans';
 import { nouveauProjet, type Project } from '@/lib/project';
 import { AppCtx, api, message, type Moi, type Vue } from './ctx';
@@ -33,7 +35,7 @@ export default function App() {
     recharger();
     listerProjets().then((l) => {
       l.forEach(connaitre);
-      const p = l.length ? l : [nouveauProjet()];
+      const p = l.length ? l.map((x) => numeroterInstrus(x, BEATS.map((b) => b.nom))) : [nouveauProjet()];
       setProjets(p);
       setCourant(p[0].id);
     }, (e) => dire(message(e)));

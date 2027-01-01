@@ -1,4 +1,5 @@
-import { FINITION, type Finition, type Mastering, type VoicePreset } from '../lib/presets.ts';
+import type { CleEvo } from '../lib/evolution.ts';
+import { ECHO_MAX, FINITION, REVERB_MAX, type Finition, type Mastering, type VoicePreset } from '../lib/presets.ts';
 
 // Chaîne d'effets construite à l'identique pour l'écoute (AudioContext) et
 // l'export (OfflineAudioContext) : ce qu'on entend est ce qu'on exporte.
@@ -62,8 +63,11 @@ function filtre(ctx: BaseAudioContext, type: BiquadFilterType, f: number, gain =
   return n;
 }
 
+/** Branche l'évolution d'un réglage sur un paramètre ; false s'il n'évolue pas. */
+export type Evolue = (k: CleEvo, vers: AudioParam, conv?: (v: number) => number) => boolean;
+
 /** `quand` et `de` calent les effets rythmés sur le morceau. `lfos` est à arrêter avec la lecture. */
-export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, effets: number, quand = 0, de = 0) {
+export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, effets: number, quand = 0, de = 0, evolue?: Evolue) {
   const lfos: AudioScheduledSourceNode[] = [], m = p.plus;
   const lfo = (hz: number, prof: number, vers: AudioParam) => {
     const o = ctx.createOscillator(), g = ctx.createGain();
@@ -87,10 +91,11 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   };
   const entree = ctx.createGain();
   let bout: AudioNode = entree;
-  const suite = (n: AudioNode) => { bout.connect(n); bout = n; };
-  if (p.coupeBas > 20) suite(filtre(ctx, 'highpass', p.coupeBas));
-  if (p.coupeHaut) suite(filtre(ctx, 'lowpass', p.coupeHaut));
-  for (const [f, g, q] of p.eq) suite(filtre(ctx, 'peaking', f, g, q));
+  const suite = <T extends AudioNode>(n: T): T => { bout.connect(n); bout = n; return n; };
+  const limite = (v: number) => Math.min(v, ctx.sampleRate / 2 - 100);
+  if (p.coupeBas > 20) evolue?.('coupeBas', suite(filtre(ctx, 'highpass', p.coupeBas)).frequency, limite);
+  if (p.coupeHaut) evolue?.('coupeHaut', suite(filtre(ctx, 'lowpass', p.coupeHaut)).frequency, limite);
+  for (const [f, g, q, k] of p.eq) { const n = suite(filtre(ctx, 'peaking', f, g, q)); if (k) evolue?.(k, n.gain); }
   if (p.neutre && p.comp.ratio <= 1) suite(retarder(ctx, RETARD_PISTE));
   else {
     const avant = bout;
@@ -121,13 +126,24 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
     }
   }
   // L'air vient après la compression, sinon elle le mange.
-  if (p.air) suite(filtre(ctx, 'highshelf', p.airF ?? 9000, p.air));
+  const air = filtre(ctx, 'highshelf', p.airF ?? 9000, p.air);
+  // `pourEvoluer` a mis +1 dB d'aigus : le reste vient du preset.
+  if (evolue?.('aigu', air.gain, (v) => p.air - 1 + v) || p.air) suite(air);
   if (p.saturation) {
-    const s = ctx.createWaveShaper();
+    const s = ctx.createWaveShaper(), avant = bout, mouille = ctx.createGain();
+    const varie = evolue?.('satu', mouille.gain, (v) => v / p.saturation);
     s.curve = courbe(p.saturation, m?.distType);
-    s.oversample = m?.distType === 3 ? 'none' : '2x';
+    // Mélangée au son net, la version suréchantillonnée serait déphasée.
+    s.oversample = varie || m?.distType === 3 ? 'none' : '2x';
     suite(s);
     if (m && m.distTon < 20000) suite(filtre(ctx, 'lowpass', m.distTon));
+    if (varie) {
+      const som = ctx.createGain(), net = ctx.createGain();
+      evolue!('satu', net.gain, (v) => 1 - v / p.saturation);
+      avant.connect(net).connect(som);
+      bout.connect(mouille).connect(som);
+      bout = som;
+    }
   }
   if (m?.phaser) {
     const som = ctx.createGain(), g = ctx.createGain(), avant = bout;
@@ -147,9 +163,9 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   sortie.gain.value = p.gain;
   sec.connect(sortie);
 
-  const envoi = (niveau: number) => {
+  const envoi = (niveau: number, k: CleEvo, plein: number) => {
     const g = ctx.createGain();
-    g.gain.value = niveau * effets;
+    if (!evolue?.(k, g.gain, (v) => v * plein * effets)) g.gain.value = niveau * effets;
     return g;
   };
   if (p.largeur) {
@@ -159,7 +175,7 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
       lfo(hz, 0.0015, d.delayTime);
       const st = ctx.createStereoPanner();
       st.pan.value = pan;
-      sec.connect(d).connect(envoi(p.largeur * 0.7)).connect(st).connect(sortie);
+      sec.connect(d).connect(envoi(p.largeur * 0.7, 'largeur', 0.7)).connect(st).connect(sortie);
     }
   }
   if (p.delay) {
@@ -178,13 +194,13 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
       g.pan.value = -0.85;
       dr.pan.value = 0.85;
       g2.gain.value = p.delay.retour;
-      lp.connect(envoi(p.delay.niveau)).connect(g).connect(sortie);
+      lp.connect(envoi(p.delay.niveau, 'echo', ECHO_MAX)).connect(g).connect(sortie);
       lp.connect(r).connect(d2);
-      d2.connect(envoi(p.delay.niveau)).connect(dr).connect(sortie);
+      d2.connect(envoi(p.delay.niveau, 'echo', ECHO_MAX)).connect(dr).connect(sortie);
       d2.connect(g2).connect(d);
     } else {
       lp.connect(r).connect(d);
-      lp.connect(envoi(p.delay.niveau)).connect(sortie);
+      lp.connect(envoi(p.delay.niveau, 'echo', ECHO_MAX)).connect(sortie);
     }
   }
   if (p.reverb) {
@@ -199,7 +215,7 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
       bout = bout.connect(pre);
     }
     sec.connect(hp);
-    bout.connect(c).connect(envoi(p.reverb.niveau * 2)).connect(sortie);
+    bout.connect(c).connect(envoi(p.reverb.niveau * 2, 'reverb', REVERB_MAX * 2)).connect(sortie);
   }
   if (m?.chorus) {
     for (const [pan, sens] of [[-0.8, 1], [0.8, -1]]) {
@@ -209,7 +225,7 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
       r.gain.value = m.chorusRetour;
       sec.connect(d);
       if (m.chorusRetour) d.connect(r).connect(d);
-      d.connect(envoi(m.chorus * 0.8)).connect(st).connect(sortie);
+      d.connect(envoi(m.chorus * 0.8, 'chorus', 0.8)).connect(st).connect(sortie);
     }
   }
   let fin: AudioNode = sortie;

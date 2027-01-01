@@ -6,8 +6,9 @@ const ARC = 'M7.98 32.02A17 17 0 1 1 32.02 32.02';
 
 /** Bouton rotatif : glisser vers le haut ou la droite monte la valeur, double
  *  appui remet `defaut`. Un vrai curseur invisible garde clavier et lecteur d'écran. */
-export default function Molette({ nom, aria, v, min, max, pas, log, defaut, affiche, onChange }: {
+export default function Molette({ nom, aria, v, min, max, pas, log, defaut, affiche, onChange, evolue }: {
   nom: string; aria?: string; v: number; min: number; max: number; pas: number; /** Échelle logarithmique : fréquences, temps. */ log?: boolean; defaut: number; affiche: string; onChange: (v: number) => void;
+  /** Le réglage change au fil du morceau : la molette ouvre sa courbe. */ evolue?: () => void;
 }) {
   const geste = useRef<{ x: number; y: number; v: number; bouge: boolean; dernier: number } | null>(null);
   const tap = useRef(0);
@@ -30,6 +31,13 @@ export default function Molette({ nom, aria, v, min, max, pas, log, defaut, affi
     if (!g || g.bouge || e.type === 'pointercancel') { tap.current = 0; return; }
     if (e.timeStamp - tap.current < 350) { tap.current = 0; if (v !== defaut) onChange(defaut); } else tap.current = e.timeStamp;
   };
+  if (evolue) return (
+    <button className="molette" aria-label={`${aria ?? nom}, évolue. Ouvrir la courbe`} onClick={evolue}>
+      <span className="molette-nom">{nom}</span>
+      <span className="cadran"><svg viewBox="0 0 40 40" aria-hidden><circle cx="20" cy="20" r="18.5" /><path d="M8 26c5 0 5-12 11-12s5 9 13 9" className="valeur-arc" /></svg></span>
+      <strong>évolue</strong>
+    </button>
+  );
   return (
     <div className="molette" data-tient={tient}>
       <span className="molette-nom">{nom}</span>

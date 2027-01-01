@@ -5,6 +5,22 @@ import type { Clip, Project, Track } from './project.ts';
 
 export const MINI = 0.05;
 
+/** « Piste 3 » : le rang de la piste, ou le premier numéro libre après. */
+export function nomPiste(pistes: Pick<Track, 'nom'>[]): string {
+  const pris = new Set(pistes.map((t) => t.nom));
+  let n = pistes.length + 1;
+  while (pris.has(`Piste ${n}`)) n++;
+  return `Piste ${n}`;
+}
+
+/** Avant, une instru de l'app donnait son nom à la piste : il passe en sous-titre. */
+export function numeroterInstrus(p: Project, instrus: string[]): Project {
+  if (!p.pistes.some((t) => t.type === 'instru' && !t.source && instrus.includes(t.nom))) return p;
+  const pistes = [...p.pistes];
+  pistes.forEach((t, i) => { if (t.type === 'instru' && !t.source && instrus.includes(t.nom)) pistes[i] = { ...t, source: t.nom, nom: nomPiste(pistes.slice(0, i)) }; });
+  return { ...p, pistes };
+}
+
 export const finProjet = (p: Pick<Project, 'pistes'>) =>
   p.pistes.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.debut + c.duree), m), 0);
 

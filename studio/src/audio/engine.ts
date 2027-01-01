@@ -1,8 +1,9 @@
 import { NEUTRE, getMastering, getPreset, regler } from '../lib/presets.ts';
+import { PAS_EVO, pourEvoluer, suivre } from '../lib/evolution.ts';
 import { finProjet, niveauClip } from '../lib/edition.ts';
 import type { Clip, Project, Track } from '../lib/project.ts';
 import { doser, presence, type Balance } from './balance.ts';
-import { RETARD_MASTER, RETARD_PISTE, chaineMaster, chaineVoix, creux } from './chain.ts';
+import { RETARD_MASTER, RETARD_PISTE, chaineMaster, chaineVoix, creux, type Evolue } from './chain.ts';
 import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
@@ -182,8 +183,11 @@ export class Engine {
 
   private niveau(t: Track, p: Project) {
     const solo = p.pistes.some((x) => x.solo);
-    return t.muet || (solo && !t.solo) ? 0 : t.volume;
+    return t.muet || (solo && !t.solo) ? 0 : t.evolutions?.volume?.length ? 1 : t.volume;
   }
+
+  /** 0 quand la balance évolue : un second réglage s'en charge. */
+  private balance(t: Track) { return t.evolutions?.pan?.length ? 0 : t.pan; }
 
   private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number, nu = false) {
     const plat = nu ? ctx.createGain() : null;
@@ -194,9 +198,18 @@ export class Engine {
       const gain = ctx.createGain();
       gain.gain.value = this.niveau(t, p);
       const pan = ctx.createStereoPanner();
-      pan.pan.value = t.pan;
+      pan.pan.value = this.balance(t);
       const instru = t.type === 'instru';
-      const { entree, sortie, lfos } = chaineVoix(ctx, regler(instru ? NEUTRE : getPreset(t.preset), t.reglages), p.bpm, t.effets, quand, de);
+      const evolue: Evolue = (k, vers, conv) => {
+        const pts = t.evolutions?.[k];
+        if (!pts?.length) return false;
+        const x = suivre(pts, k, de, finProjet(p), conv);
+        vers.value = x[0];
+        vers.setValueAtTime(x[0], 0);
+        vers.setValueCurveAtTime(x, quand, (x.length - 1) * PAS_EVO);
+        return true;
+      };
+      const { entree, sortie, lfos } = chaineVoix(ctx, regler(instru ? NEUTRE : getPreset(t.preset), pourEvoluer(t.reglages, t.evolutions)), p.bpm, t.effets, quand, de, evolue);
       sources.push(...lfos);
       let bout = sortie;
       if (instru && t.place) bout = bout.connect(creux(ctx, t.place));
@@ -207,6 +220,8 @@ export class Engine {
         g.gain.setValueCurveAtTime(suivi, quand + RETARD_PISTE, suivi.length * PAS_ESQUIVE);
         bout = bout.connect(g);
       }
+      if (t.evolutions?.volume?.length) { const g = ctx.createGain(); evolue('volume', g.gain); bout = bout.connect(g); }
+      if (t.evolutions?.pan?.length) { const s = ctx.createStereoPanner(); evolue('pan', s.pan); bout = bout.connect(s); }
       bout.connect(gain);
       gain.connect(pan).connect(master.entree);
       gains.set(t.id, { gain, pan });
@@ -296,7 +311,7 @@ export class Engine {
     for (const t of p.pistes) {
       const n = this.gains.get(t.id);
       n?.gain.gain.setTargetAtTime(this.niveau(t, p), this.ctx.currentTime, 0.015);
-      n?.pan.pan.setTargetAtTime(t.pan, this.ctx.currentTime, 0.015);
+      n?.pan.pan.setTargetAtTime(this.balance(t), this.ctx.currentTime, 0.015);
     }
   }
 
@@ -457,7 +472,7 @@ export class Engine {
       const g = b.getChannelData(0), d = b.getChannelData(1);
       return { lufs: lufs(g, d, b.sampleRate), presence: presence(g, d, b.sampleRate) };
     };
-    const v = await mesurer([{ ...voix, volume: 1, muet: false, solo: false }], de, fin - de);
+    const v = await mesurer([{ ...voix, evolutions: undefined, volume: 1, muet: false, solo: false }], de, fin - de);
     const i = await mesurer(instrus.map((t) => ({ ...t, solo: false, place: autres.length ? t.place : 0 })), 0, Infinity);
     if (v.lufs < -60 || i.lufs < -60) return null;
     const double = ['adlibs', 'doubles'].includes(voix.preset) || autres.some((t) => !t.muet && sous(t) > (fin - de) * 0.5);

@@ -29,7 +29,7 @@ test('chaque molette détaillée agit, et seulement sur son effet', () => {
   }
   assert.deepEqual(regler(p, { attaque: 50 }).delay, p.delay);
   assert.equal(regler(p, { attaque: 50 }).comp.seuil, p.comp.seuil);
-  assert.deepEqual(regler(p, { medium: 4, mediumF: 900, mediumQ: 2 }).eq.at(-1), [900, 4, 2]);
+  assert.deepEqual(regler(p, { medium: 4, mediumF: 900, mediumQ: 2 }).eq.at(-1), [900, 4, 2, 'medium']);
 });
 test('compression rapide et compresseur détaillé restent d’accord', () => {
   const p = PRESETS[0], r = retoucher(p, { seuil: -5, ratio: 20 }, 'comp', 0.5);
