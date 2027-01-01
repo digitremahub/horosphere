@@ -4,7 +4,7 @@ import { PLANS, type Plan } from '@/lib/plans';
 import { api, message, useApp } from './ctx';
 
 const points = (p: Plan) => [
-  `${p.pistes} pistes, ${p.projets === Infinity ? 'projets illimités' : `${p.projets} projets`}`,
+  `Pistes illimitées, ${p.projets === Infinity ? 'projets illimités' : `${p.projets} projets`}`,
   p.tousPresets ? 'Tous les presets et masterings' : 'AutoPitch et 5 presets rap',
   p.wav ? 'Export MP3 et WAV' : 'Export MP3',
   !p.clipsIA ? 'Visuels animés illimités, sans vidéo IA' : `${p.clipsIA} clips IA par mois, visuels animés illimités`,

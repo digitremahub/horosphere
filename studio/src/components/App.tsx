@@ -82,7 +82,7 @@ export default function App() {
   return (
     <div className="app">
       <header className="entete">
-        <span className="marque">Cabine</span>
+        <span className="marque"><img src="/embleme.webp" alt="" width={30} height={30} />Cabine</span>
         {projet && (
           <select aria-label="Projet ouvert" value={courant} onChange={(e) => changer(e.target.value)}>
             {projets!.map((p) => <option key={p.id} value={p.id}>{p.nom || 'Sans titre'}</option>)}

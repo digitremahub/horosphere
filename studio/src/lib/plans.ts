@@ -8,7 +8,6 @@ export type Plan = {
   nom: string;
   prixCentimes: number;
   projets: number;
-  pistes: number;
   tousPresets: boolean;
   wav: boolean;
   /** Clips IA inclus par mois. Aucun en gratuit : la pub ne couvre pas leur coût. */
@@ -21,17 +20,17 @@ export type Plan = {
 export const PLANS: Record<PlanSlug, Plan> = {
   gratuit: {
     slug: 'gratuit', nom: 'Gratuit', prixCentimes: 0,
-    projets: 3, pistes: 6, tousPresets: false, wav: false,
+    projets: 3, tousPresets: false, wav: false,
     clipsIA: 0, dureeClipMax: 30, filigrane: true, pubs: true,
   },
   studio: {
     slug: 'studio', nom: 'Studio', prixCentimes: 499,
-    projets: Infinity, pistes: 16, tousPresets: true, wav: true,
+    projets: Infinity, tousPresets: true, wav: true,
     clipsIA: 5, dureeClipMax: 60, filigrane: false, pubs: false,
   },
   pro: {
     slug: 'pro', nom: 'Pro', prixCentimes: 999,
-    projets: Infinity, pistes: 32, tousPresets: true, wav: true,
+    projets: Infinity, tousPresets: true, wav: true,
     clipsIA: 12, dureeClipMax: 180, filigrane: false, pubs: false,
   },
 };

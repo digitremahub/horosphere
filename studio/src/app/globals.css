@@ -30,7 +30,7 @@ h2 { font-size: 18px; } h3 { font-size: 14px; }
 .vue.plein { overflow: hidden; padding: 0; display: flex; flex-direction: column; }
 
 .entete { display: flex; align-items: center; gap: 10px; height: 42px; padding: 0 12px; flex: none; }
-.marque { font-stretch: 125%; font-weight: 900; font-size: 16px; letter-spacing: -.03em; color: var(--soleil); }
+.marque { display: flex; align-items: center; gap: 7px; font-stretch: 125%; font-weight: 900; font-size: 16px; letter-spacing: -.03em; color: var(--soleil); }
 .entete select { flex: 1; min-width: 0; height: 34px; border: 0; background: transparent; font-size: 14px; font-weight: 600; text-overflow: ellipsis; }
 option { background: var(--fond-2); color: var(--texte); }
 .compte { height: 26px; padding: 0 10px; border-radius: 99px; background: var(--fond-3); font-weight: 650; font-size: 12px; }
@@ -51,6 +51,13 @@ option { background: var(--fond-2); color: var(--texte); }
 .tl-defile { position: relative; min-width: 0; overflow-x: auto; overflow-y: hidden; touch-action: pan-x pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; scrollbar-width: none; overscroll-behavior-x: contain; }
 .tl-defile::-webkit-scrollbar, .tl::-webkit-scrollbar { display: none; }
 .tl-defile canvas { position: sticky; left: 0; display: block; }
+
+/* Ajout de piste */
+.ajout { flex: none; display: flex; align-items: center; justify-content: center; gap: 7px; height: 38px; background: var(--nuit); color: var(--soleil); font-weight: 700; font-size: 13px; border-top: 1px dashed var(--trait); }
+.ajout[aria-pressed=true], .ajout:active:not(:disabled) { background: var(--fond-3); }
+.ajout:disabled { opacity: .45; }
+.ajout svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; }
+label.pad { cursor: pointer; }
 
 /* Outils de montage */
 .outils { flex: none; display: grid; grid-template-columns: repeat(8, 1fr); background: var(--fond-2); }
@@ -166,3 +173,15 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
 .reseaux { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-top: 8px; }
 .reseaux button { min-height: 36px; border-radius: var(--r); background: var(--fond-3); font-weight: 600; font-size: 12.5px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* Très petits écrans */
+@media (max-width: 350px) {
+  .transport { grid-template-columns: 1fr auto auto; column-gap: 6px; padding-inline: 10px; }
+  .touches { gap: 4px; }
+  .rond { width: 34px; height: 34px; }
+  .rond.rec { width: 44px; height: 44px; }
+  .sortir { padding-inline: 10px; font-size: 12px; }
+  .temps { font-size: 18px; }
+  .tempo { font-size: 10.5px; }
+  .pad { padding-inline: 8px; }
+}

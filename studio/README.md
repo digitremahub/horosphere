@@ -45,7 +45,7 @@ L'audio est traité sur le téléphone et ne coûte rien au serveur.
 
 ## Limites connues
 
-- Nombre de projets, pistes et presets sont contrôlés dans le navigateur ; seuls les clips IA, qui
+- Nombre de projets et presets sont contrôlés dans le navigateur ; seuls les clips IA, qui
   coûtent de l'argent, sont contrôlés par le serveur.
 - Les projets ne sont pas synchronisés entre appareils.
 - L'AutoPitch s'applique après la prise, pas dans le casque pendant l'enregistrement.
