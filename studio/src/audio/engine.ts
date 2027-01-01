@@ -1,4 +1,5 @@
 import { getMastering, getPreset } from '../lib/presets.ts';
+import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
 import { lireAudio, type AudioData } from './store.ts';
@@ -72,15 +73,21 @@ export class Engine {
     });
   }
 
-  /** Buffer prêt à jouer, AutoPitch compris. Résultat gardé en cache. */
-  async buffer(t: Track, p: Project): Promise<AudioBuffer> {
-    const brut = await this.brut(t.audioId);
+  /** Les sons d'une piste, prêts à jouer, rangés par prise. */
+  async buffers(t: Track, p: Project): Promise<Map<string, AudioBuffer>> {
+    const ids = [...new Set(t.clips.map((c) => c.audioId))];
+    return new Map(await Promise.all(ids.map(async (id) => [id, await this.buffer(id, t, p)] as const)));
+  }
+
+  /** AutoPitch compris. Résultat gardé en cache. */
+  private async buffer(audioId: string, t: Track, p: Project): Promise<AudioBuffer> {
+    const brut = await this.brut(audioId);
     if (t.type === 'instru' || !t.autopitch.actif) return brut;
     const o = { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.force, vitesse: t.autopitch.vitesse };
-    const cle = t.audioId + JSON.stringify(o);
+    const cle = audioId + JSON.stringify(o);
     let r = this.corriges.get(cle);
     if (!r) {
-      for (const k of this.corriges.keys()) if (k.startsWith(t.audioId)) this.corriges.delete(k);
+      for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
       r = this.corriger(brut.getChannelData(0), brut.sampleRate, o).then((y) => {
         const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: brut.sampleRate });
         b.copyToChannel(y as Float32Array<ArrayBuffer>, 0);
@@ -97,29 +104,41 @@ export class Engine {
     return t.muet || (solo && !t.solo) ? 0 : t.volume;
   }
 
-  private monter(ctx: BaseAudioContext, p: Project, bufs: AudioBuffer[], quand: number, de: number) {
+  private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number) {
     const master = chaineMaster(ctx, getMastering(p.mastering));
     const sources: AudioScheduledSourceNode[] = [];
     const gains = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
     p.pistes.forEach((t, i) => {
-      const src = ctx.createBufferSource();
-      src.buffer = bufs[i];
       const gain = ctx.createGain();
       gain.gain.value = this.niveau(t, p);
       const pan = ctx.createStereoPanner();
       pan.pan.value = t.pan;
+      let entree: AudioNode = gain;
       if (t.type === 'voix') {
         const c = chaineVoix(ctx, getPreset(t.preset), p.bpm, t.effets);
-        src.connect(c.entree);
+        entree = c.entree;
         c.sortie.connect(gain);
-      } else src.connect(gain);
+      }
       gain.connect(pan).connect(master.entree);
       gains.set(t.id, { gain, pan });
-      const delta = t.debut - de;
-      if (delta >= 0) src.start(quand + delta);
-      else if (-delta < bufs[i].duration) src.start(quand, -delta);
-      else return;
-      sources.push(src);
+      for (const c of t.clips) {
+        const passe = Math.max(0, de - c.debut);
+        const reste = c.duree - passe;
+        if (reste <= 0.005) continue;
+        const t0 = quand + Math.max(0, c.debut - de);
+        const src = ctx.createBufferSource();
+        src.buffer = bufs[i].get(c.audioId)!;
+        // Fondu de 4 ms à chaque bord : une coupe franche ferait un clic.
+        const bord = ctx.createGain();
+        const f = Math.min(0.004, reste / 2);
+        bord.gain.setValueAtTime(0, t0);
+        bord.gain.linearRampToValueAtTime(1, t0 + f);
+        bord.gain.setValueAtTime(1, t0 + reste - f);
+        bord.gain.linearRampToValueAtTime(0, t0 + reste);
+        src.connect(bord).connect(entree);
+        src.start(t0, c.de + passe, reste);
+        sources.push(src);
+      }
     });
     return { master, sources, gains };
   }
@@ -132,7 +151,7 @@ export class Engine {
   async jouer(p: Project, de: number, decompte = 0): Promise<boolean> {
     const moi = ++this.lecture;
     const ctx = await this.contexte();
-    const bufs = await Promise.all(p.pistes.map((t) => this.buffer(t, p)));
+    const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
     if (moi !== this.lecture) return false; // arrêté ou relancé entre-temps
     this.couper();
     const noire = 60 / p.bpm;
@@ -234,17 +253,11 @@ export class Engine {
     return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr };
   }
 
-  async duree(p: Project): Promise<number> {
-    let fin = 0;
-    for (const t of p.pistes) fin = Math.max(fin, t.debut + (await this.brut(t.audioId)).duration);
-    return fin;
-  }
-
   async mixer(p: Project): Promise<AudioBuffer> {
     if (!p.pistes.length) throw new Error('Ajoute une instru ou une prise avant de mixer.');
-    const bufs = await Promise.all(p.pistes.map((t) => this.buffer(t, p)));
+    const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
     const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
-    const ctx = new OfflineAudioContext(2, Math.ceil(((await this.duree(p)) + queue) * 44100), 44100);
+    const ctx = new OfflineAudioContext(2, Math.ceil((finProjet(p) + queue) * 44100), 44100);
     const { master } = this.monter(ctx, p, bufs, 0, 0);
     master.sortie.connect(ctx.destination);
     const b = await ctx.startRendering();
@@ -255,11 +268,6 @@ export class Engine {
       for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); for (let i = 0; i < d.length; i++) d[i] *= g; }
     }
     return b;
-  }
-
-  oublier(audioId: string) {
-    this.bruts.delete(audioId);
-    for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
   }
 }
 

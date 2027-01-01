@@ -3,40 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
-import { sauverAudio, sauverMedia, supprimerAudio, supprimerProjet } from '@/audio/store';
+import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Gamme } from '@/audio/pitch';
 import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset } from '@/lib/presets';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer } from '@/lib/edition';
 import { uid, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
 import Pub from './Pub';
+import Timeline from './Timeline';
 
-function Onde({ audioId, debut, total, pan, couleur }: { audioId: string; debut: number; total: number; pan?: number; couleur: string }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    let vivant = true;
-    engine.brut(audioId).then((b) => {
-      const c = ref.current;
-      if (!vivant || !c) return;
-      const d = window.devicePixelRatio || 1;
-      c.width = c.clientWidth * d;
-      c.height = c.clientHeight * d;
-      const g = c.getContext('2d')!;
-      g.fillStyle = couleur;
-      const x = b.getChannelData(0);
-      const pxs = c.width / total;
-      const de = debut * pxs, large = b.duration * pxs, pasPx = 3 * d;
-      for (let px = 0; px < large; px += pasPx) {
-        const i0 = Math.floor((px / large) * x.length), i1 = Math.min(x.length, Math.floor(((px + pasPx) / large) * x.length));
-        let m = 0;
-        for (let i = i0; i < i1; i += 8) m = Math.max(m, Math.abs(x[i]));
-        const h = Math.max(d, Math.min(1, m * 1.3) * (c.height - 8 * d));
-        g.fillRect(de + px, (c.height - h) / 2, 2 * d, h);
-      }
-    }).catch(() => {});
-    return () => { vivant = false; };
-  }, [audioId, debut, total, pan, couleur]);
-  return <canvas ref={ref} />;
-}
+// Gardé hors du composant : l'historique survit à un passage par un autre onglet.
+type Historique = { avant: Track[][]; apres: Track[][]; cle: string; quand: number };
+const historiques = new Map<string, Historique>();
 
 function Reglage({ nom, v, min, max, pas, affiche, onChange }: { nom: string; v: number; min: number; max: number; pas: number; affiche: string; onChange: (v: number) => void }) {
   return (
@@ -53,28 +31,25 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [etat, setEtat] = useState<'arret' | 'prepare' | 'joue' | 'rec'>('arret');
   const [choisie, setChoisie] = useState<string | null>(projet.pistes.find((t) => t.type === 'voix')?.id ?? null);
   const [presetVoix, setPresetVoix] = useState('trap');
-  const [duree, setDuree] = useState(0);
+  const [clipId, setClipId] = useState<string | null>(null);
+  const [aimant, setAimant] = useState(false);
+  const duree = finProjet(projet);
   const [tache, setTache] = useState<string | null>(null);
   const [decalage, setDecalage] = useState(0);
-  const tete = useRef<HTMLDivElement>(null);
-  const zone = useRef<HTMLDivElement>(null);
   const horloge = useRef<HTMLSpanElement>(null);
-  const niveau = useRef<HTMLCanvasElement>(null);
   const projetRef = useRef(projet);
   projetRef.current = projet;
   const etatRef = useRef(etat);
   etatRef.current = etat;
 
-  const total = Math.max(20, duree + (etat === 'rec' ? 20 : 0));
   const piste = projet.pistes.find((t) => t.id === choisie);
   const rec = etat === 'rec';
 
   useEffect(() => { setDecalage(Number(localStorage.getItem('cabine.decalage') ?? 0)); return () => { engine.finir(0); engine.arreter(); }; }, []);
-  useEffect(() => { engine.duree(projet).then(setDuree, (e) => dire(message(e))); }, [projet.pistes, dire]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { engine.reglerNiveaux(projet); }, [projet]);
 
   // Changer le son pendant la lecture la relance au même endroit.
-  const son = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.debut, t.preset, t.effets, t.autopitch])]);
+  const son = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch])]);
   const sonAvant = useRef(son);
   useEffect(() => {
     if (sonAvant.current === son) return;
@@ -88,54 +63,67 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
   useEffect(() => {
     let raf = 0;
-    const buf = new Float32Array(512);
     const boucle = () => {
       const pos = engine.position;
       if (horloge.current) horloge.current.textContent = temps(pos);
-      if (tete.current && zone.current) tete.current.style.transform = `translateX(${Math.min(1, pos / total) * (zone.current.clientWidth - 2)}px)`;
-      if (etatRef.current === 'rec' && engine.entree && niveau.current) {
-        engine.entree.getFloatTimeDomainData(buf);
-        const max = buf.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
-        const c = niveau.current, g = c.getContext('2d')!;
-        if (c.width !== c.clientWidth) { c.width = c.clientWidth; c.height = c.clientHeight; }
-        g.fillStyle = '#c9231a';
-        const h = Math.max(1, max * c.height);
-        g.fillRect((pos / total) * c.width, (c.height - h) / 2, 2, h);
-      }
       if (etatRef.current === 'joue' && duree && pos > duree + 1.5) { engine.arreter(); engine.placer(0); setEtat('arret'); }
       raf = requestAnimationFrame(boucle);
     };
     raf = requestAnimationFrame(boucle);
     return () => cancelAnimationFrame(raf);
-  }, [total, duree]);
+  }, [duree]);
 
   const essayer = async (nom: string | null, f: () => Promise<void>) => {
     setTache(nom);
     try { await f(); } catch (e) { dire(message(e)); } finally { setTache(null); }
   };
-  const majPiste = (id: string, x: Partial<Track>) => modifier((p) => ({ ...p, pistes: p.pistes.map((t) => (t.id === id ? { ...t, ...x } : t)) }));
+  const histo = () => {
+    let h = historiques.get(projet.id);
+    if (!h) historiques.set(projet.id, (h = { avant: [], apres: [], cle: '', quand: 0 }));
+    return h;
+  };
+  /** Toute modification des pistes passe ici, donc s'annule. `cle` regroupe
+   *  les mouvements continus d'un même curseur. */
+  const editer = (pistes: Track[], cle = '') => {
+    const h = histo();
+    if (!cle || h.cle !== cle || Date.now() - h.quand > 900) h.avant = [...h.avant.slice(-49), projetRef.current.pistes];
+    h.apres = [];
+    h.cle = cle;
+    h.quand = Date.now();
+    modifier((p) => ({ ...p, pistes }));
+  };
+  const voyager = (sens: 'avant' | 'apres') => {
+    const h = histo();
+    const cible = h[sens].pop();
+    if (!cible) return;
+    h[sens === 'avant' ? 'apres' : 'avant'].push(projet.pistes);
+    h.cle = '';
+    modifier((p) => ({ ...p, pistes: cible }));
+  };
+  const majPiste = (id: string, x: Partial<Track>) => editer(projetRef.current.pistes.map((t) => (t.id === id ? { ...t, ...x } : t)), id + Object.keys(x));
   const place = () => {
     if (projet.pistes.length < plan.pistes) return true;
     dire(`Le forfait ${plan.nom} s’arrête à ${plan.pistes} pistes.`, plan.slug !== 'pro');
     return false;
   };
 
-  const ajouter = async (b: AudioBuffer, t: Partial<Track> & Pick<Track, 'nom' | 'type'>) => {
+  const ajouter = async (b: AudioBuffer, t: Partial<Track> & Pick<Track, 'nom' | 'type'>, debut = 0) => {
     const audioId = uid();
     await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i).slice()) });
-    const n: Track = { id: uid(), audioId, debut: 0, volume: 0.8, pan: 0, muet: false, solo: false, preset: 'trap', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
+    const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'trap', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
     return n;
   };
   const poserBeat = (beat: Beat) => place() && essayer(`Préparation de « ${beat.nom} »`, async () => {
     const t = await ajouter(await rendreBeat(beat), { nom: beat.nom, type: 'instru' });
-    modifier((p) => ({ ...p, bpm: beat.bpm, tonique: beat.tonique, gamme: beat.gamme, pistes: [t, ...p.pistes] }));
+    modifier((p) => ({ ...p, bpm: beat.bpm, tonique: beat.tonique, gamme: beat.gamme }));
+    editer([t, ...projetRef.current.pistes]);
   });
   const importer = (f?: File) => f && place() && essayer('Import du fichier', async () => {
     const ctx = await engine.contexte();
     const b = await ctx.decodeAudioData(await f.arrayBuffer()).catch(() => { throw new Error('Ce fichier n’est pas lisible. Essaie un MP3, un WAV ou un M4A.'); });
     if (b.duration > 600) throw new Error('Le fichier dépasse 10 minutes.');
     const t = await ajouter(b, { nom: f.name.replace(/\.[^.]+$/, '').slice(0, 40), type: 'instru' });
-    modifier((p) => ({ ...p, pistes: [t, ...p.pistes] }));
+    editer([t, ...projetRef.current.pistes]);
     dire('Instru ajoutée. Règle son tempo et sa tonalité pour que l’AutoPitch tombe juste.');
   });
 
@@ -166,18 +154,33 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const b = new AudioBuffer({ length: prise.canaux[0].length, sampleRate: prise.sampleRate });
     b.copyToChannel(prise.canaux[0] as Float32Array<ArrayBuffer>, 0);
     const pr = getPreset(presetVoix);
-    const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', debut: depart.current, volume: 1, preset: pr.slug, autopitch: { ...pr.pitch } });
-    modifier((p) => ({ ...p, pistes: [...p.pistes, t] }));
+    const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, preset: pr.slug, autopitch: { ...pr.pitch } }, depart.current);
+    editer([...projetRef.current.pistes, t]);
     setChoisie(t.id);
-    await engine.buffer(t, projet);
+    setClipId(t.clips[0].id);
+    await engine.buffers(t, projet);
   });
-  const supprimer = async (t: Track) => {
-    if (!confirm(`Supprimer « ${t.nom} » ? La prise sera perdue.`)) return;
-    engine.arreter(); setEtat('arret');
-    modifier((p) => ({ ...p, pistes: p.pistes.filter((x) => x.id !== t.id) }));
+  const supprimer = (t: Track) => {
+    editer(projet.pistes.filter((x) => x.id !== t.id));
     setChoisie(null);
-    await supprimerAudio(t.audioId);
-    engine.oublier(t.audioId);
+    dire(`« ${t.nom} » supprimée. « Annuler » la ramène.`);
+  };
+  const clip = piste?.clips.find((c) => c.id === clipId);
+  const couperIci = () => {
+    const pos = aimant ? aimanter(engine.position, projet.bpm) : engine.position;
+    const dedans = (c: { debut: number; duree: number }) => pos > c.debut && pos < c.debut + c.duree;
+    const cible = clip && dedans(clip) ? clip : piste?.clips.find(dedans);
+    const id = uid();
+    const r = cible && couper(projet.pistes, cible.id, pos, id);
+    if (!r) return dire(piste ? `Place le trait rouge sur la partie de « ${piste.nom} » à couper.` : 'Touche d’abord la piste à couper.');
+    editer(r);
+    setClipId(id);
+  };
+  const doubler = () => { if (clip) { const id = uid(); editer(dupliquer(projet.pistes, clip.id, id)); setClipId(id); } };
+  const effacerClip = () => { if (clip) { editer(effacer(projet.pistes, clip.id)); setClipId(null); } };
+  const caler = (d: number) => {
+    if (!piste) return;
+    editer(clip ? deplacer(projet.pistes, clip.id, clip.debut + d) : projet.pistes.map((t) => (t.id === piste.id ? decalerPiste(t, d) : t)), `calage${clip?.id ?? piste.id}`);
   };
   const exporter = (format: 'mp3' | 'wav') => {
     if (format === 'wav' && !plan.wav) return dire('L’export WAV est dans les forfaits Studio et Pro.', true);
@@ -195,12 +198,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setPresetVoix(slug);
     if (piste?.type === 'voix') majPiste(piste.id, { preset: slug, autopitch: { ...p.pitch } });
   };
-  const chercher = (e: React.PointerEvent) => {
-    if (rec || etat === 'prepare' || (e.type === 'pointermove' && !e.buttons)) return;
-    const r = zone.current!.getBoundingClientRect();
-    const pos = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * total;
-    if (etat === 'joue') { engine.arreter(); setEtat('arret'); }
-    engine.placer(pos);
+  const placer = (pos: number) => {
+    if (rec || etat === 'prepare') return;
+    if (etat === 'joue') engine.jouer(projet, pos).catch((e) => dire(message(e)));
+    else engine.placer(pos);
   };
 
   const presetActif = piste?.type === 'voix' ? piste.preset : presetVoix;
@@ -215,25 +216,19 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           <span>{projet.bpm} BPM</span>
           <span>{projet.gamme === 'chromatique' ? 'Chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</span>
         </div>
-        <div className="pistes">
-          {projet.pistes.map((t) => (
-            <div className="piste" key={t.id} data-choisie={t.id === choisie} data-muette={t.muet}>
-              <button className="piste-nom" aria-pressed={t.id === choisie} onClick={() => setChoisie(t.id === choisie ? null : t.id)}>
-                <span>{t.nom}</span>
-                <small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small>
-              </button>
-              <Onde audioId={t.audioId} debut={t.debut} total={total} couleur={t.type === 'instru' ? '#56684a' : '#1f2b17'} />
-            </div>
-          ))}
-          {(rec || vide) && (
-            <div className="piste">
-              <span className="piste-nom"><span>{rec ? 'Prise' : 'Vide'}</span></span>
-              {rec ? <canvas ref={niveau} /> : <span className="piste-nom">Choisis une instru pour commencer</span>}
-            </div>
-          )}
-          <div className="toucher" ref={zone} onPointerDown={chercher} onPointerMove={chercher}><div className="tete" ref={tete} /></div>
-        </div>
+        <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} aimant={aimant} setAimant={setAimant}
+          onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
+          onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
       </section>
+      {!vide && (
+        <div className="outils" role="toolbar" aria-label="Montage">
+          <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
+          <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
+          <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
+          <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
+          <button disabled={rec || !clip} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
+        </div>
+      )}
 
       <div className="transport">
         <button className="touche" disabled={rec} onClick={() => { engine.arreter(); engine.placer(0); setEtat('arret'); }}>
@@ -305,10 +300,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
               )}
             </>
           )}
-          <h3 style={{ margin: '14px 0 8px' }}>Calage</h3>
+          <h3 style={{ margin: '14px 0 8px' }}>{clip && piste.clips.length > 1 ? 'Caler ce morceau' : 'Caler la piste'}</h3>
           <div className="pas">
             {([[-60 / projet.bpm, '− 1 temps'], [-0.01, '− 10 ms'], [0.01, '+ 10 ms'], [60 / projet.bpm, '+ 1 temps']] as const).map(([d, n]) => (
-              <button key={n} onClick={() => majPiste(piste.id, { debut: Math.max(0, piste.debut + d) })}>{n}</button>
+              <button key={n} onClick={() => caler(d)}>{n}</button>
             ))}
           </div>
           <div className="rangee" style={{ gap: 20, marginTop: 6 }}>

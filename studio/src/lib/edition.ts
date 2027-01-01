@@ -1,0 +1,56 @@
+import type { Clip, Project, Track } from './project.ts';
+
+// Montage non destructif : on ne modifie jamais le son enregistré, seulement
+// la fenêtre (de, duree) qu'on en joue et sa place (debut) dans le morceau.
+
+export const MINI = 0.05;
+
+export const finProjet = (p: Pick<Project, 'pistes'>) =>
+  p.pistes.reduce((m, t) => t.clips.reduce((n, c) => Math.max(n, c.debut + c.duree), m), 0);
+
+/** Double croche la plus proche. */
+export const aimanter = (s: number, bpm: number) => {
+  const pas = 15 / bpm;
+  return Math.max(0, Math.round(s / pas) * pas);
+};
+
+const surClip = (pistes: Track[], id: string, f: (c: Clip) => Clip[]) =>
+  pistes
+    .map((t) => (t.clips.some((c) => c.id === id) ? { ...t, clips: t.clips.flatMap((c) => (c.id === id ? f(c) : [c])) } : t));
+
+export const deplacer = (pistes: Track[], id: string, debut: number) =>
+  surClip(pistes, id, (c) => [{ ...c, debut: Math.max(0, debut) }]);
+
+/** null si l'instant tombe hors du morceau ou trop près d'un bord. */
+export function couper(pistes: Track[], id: string, instant: number, nouvelId: string): Track[] | null {
+  const c = pistes.flatMap((t) => t.clips).find((x) => x.id === id);
+  if (!c || instant < c.debut + MINI || instant > c.debut + c.duree - MINI) return null;
+  const a = instant - c.debut;
+  return surClip(pistes, id, () => [
+    { ...c, duree: a },
+    { ...c, id: nouvelId, debut: instant, de: c.de + a, duree: c.duree - a },
+  ]);
+}
+
+/** Nouvelle fenêtre quand on tire un bord jusqu'à `instant`, sans dépasser l'enregistrement. */
+export function rogner(c: Clip, bord: 'gauche' | 'droite', instant: number, source: number): Clip {
+  const fin = c.debut + c.duree;
+  if (bord === 'droite') return { ...c, duree: Math.max(MINI, Math.min(source - c.de, instant - c.debut)) };
+  const debut = Math.max(0, c.debut - c.de, Math.min(fin - MINI, instant));
+  return { ...c, debut, de: c.de + debut - c.debut, duree: fin - debut };
+}
+
+export const remplacer = (pistes: Track[], clip: Clip) => surClip(pistes, clip.id, () => [clip]);
+
+export const dupliquer = (pistes: Track[], id: string, nouvelId: string) =>
+  surClip(pistes, id, (c) => [c, { ...c, id: nouvelId, debut: c.debut + c.duree }]);
+
+/** Efface un morceau ; une piste vidée disparaît. */
+export const effacer = (pistes: Track[], id: string) =>
+  surClip(pistes, id, () => []).filter((t) => t.clips.length);
+
+/** Décale toute une piste en gardant l'écart entre ses morceaux. */
+export function decalerPiste(t: Track, d: number): Track {
+  const reel = Math.max(d, -Math.min(...t.clips.map((c) => c.debut)));
+  return { ...t, clips: t.clips.map((c) => ({ ...c, debut: c.debut + reel })) };
+}

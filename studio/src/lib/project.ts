@@ -1,11 +1,21 @@
 import type { Gamme } from '../audio/pitch.ts';
 
+/** Un morceau de prise posé sur la timeline. Temps en secondes. */
+export type Clip = {
+  id: string;
+  audioId: string;
+  /** Place dans le morceau. */
+  debut: number;
+  /** Point de départ dans l'enregistrement. */
+  de: number;
+  duree: number;
+};
+
 export type Track = {
   id: string;
   nom: string;
   type: 'instru' | 'voix';
-  audioId: string;
-  debut: number;
+  clips: Clip[];
   volume: number;
   pan: number;
   muet: boolean;
@@ -33,5 +43,5 @@ export const uid = () => crypto.randomUUID();
 
 export const nouveauProjet = (): Project => ({
   id: uid(), nom: 'Nouveau son', artiste: '', paroles: '',
-  bpm: 140, tonique: 9, gamme: 'mineure', mastering: 'naturel', pistes: [], modifie: Date.now(),
+  bpm: 140, tonique: 9, gamme: 'mineure', mastering: 'naturel', pistes: [], modifie: 0,
 });

@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
-import { listerProjets, sauverProjet } from '@/audio/store';
+import { listerProjets, nettoyerAudio, sauverProjet } from '@/audio/store';
 import { PLANS } from '@/lib/plans';
 import { nouveauProjet, type Project } from '@/lib/project';
 import { AppCtx, api, message, type Moi, type Vue } from './ctx';
@@ -20,6 +20,7 @@ export default function App() {
   const [toast, setToast] = useState<{ m: string; forfaits?: boolean } | null>(null);
   const minuteur = useRef<ReturnType<typeof setTimeout>>(undefined);
   const plan = PLANS[moi.plan];
+  const ouverture = useRef(Date.now());
 
   const dire = useCallback((m: string, forfaits?: boolean) => {
     clearTimeout(minuteur.current);
@@ -31,6 +32,7 @@ export default function App() {
   useEffect(() => {
     recharger();
     listerProjets().then((l) => {
+      nettoyerAudio(l)?.catch(() => {});
       const p = l.length ? l : [nouveauProjet()];
       setProjets(p);
       setCourant(p[0].id);
@@ -48,7 +50,7 @@ export default function App() {
 
   // Sauvegarde peu après la dernière modification.
   useEffect(() => {
-    if (!projet?.pistes.length && !projet?.paroles) return;
+    if (!projet || projet.modifie <= ouverture.current) return;
     const t = setTimeout(() => sauverProjet(projet).catch((e) => dire(message(e))), 250);
     return () => clearTimeout(t);
   }, [projet, dire]);

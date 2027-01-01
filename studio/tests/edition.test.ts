@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, rogner } from '../src/lib/edition.ts';
+import type { Track } from '../src/lib/project.ts';
+
+const piste = () => [{ id: 't', clips: [{ id: 'a', audioId: 's', debut: 2, de: 1, duree: 6 }] }] as unknown as Track[];
+const clips = (p: Track[] | null) => p!.flatMap((t) => t.clips);
+
+test('couper garde le son continu', () => {
+  const [a, b] = clips(couper(piste(), 'a', 5, 'b'));
+  assert.deepEqual([a.debut, a.de, a.duree, b.debut, b.de, b.duree], [2, 1, 3, 5, 4, 3]);
+  assert.equal(couper(piste(), 'a', 2.01, 'b'), null);
+  assert.equal(couper(piste(), 'a', 9, 'b'), null);
+});
+test('rogner ne cale pas le son et ne dépasse pas la prise', () => {
+  const c = clips(piste())[0];
+  const g = rogner(c, 'gauche', 3, 10);
+  assert.deepEqual([g.debut, g.de, g.duree], [3, 2, 5]);
+  assert.equal(rogner(c, 'gauche', -5, 10).debut, 1);
+  assert.equal(rogner(c, 'droite', 50, 10).duree, 9);
+  assert.ok(rogner(c, 'droite', 0, 10).duree > 0);
+  assert.ok(rogner(c, 'gauche', 50, 10).duree > 0);
+});
+test('déplacer, dupliquer, effacer, décaler', () => {
+  assert.equal(clips(deplacer(piste(), 'a', -3))[0].debut, 0);
+  const d = dupliquer(piste(), 'a', 'b');
+  assert.equal(finProjet({ pistes: d }), 14);
+  assert.equal(clips(effacer(d, 'a')).length, 1);
+  assert.equal(effacer(piste(), 'a').length, 0);
+  assert.deepEqual(decalerPiste(d[0], -5).clips.map((c) => c.debut), [0, 6]);
+});
+test('aimant à la double croche', () => assert.equal(aimanter(0.49, 120), 0.5));

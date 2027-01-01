@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { sauverMedia } from '@/audio/store';
+import { finProjet } from '@/lib/edition';
 import { uid } from '@/lib/project';
 import { api, message, useApp } from './ctx';
 import Pub from './Pub';
@@ -24,17 +25,16 @@ export default function Clip() {
   const [video, setVideo] = useState<string | null>(null);
   const [debut, setDebut] = useState(0);
   const [duree, setDuree] = useState(30);
-  const [total, setTotal] = useState(0);
   const [avecParoles, setAvecParoles] = useState(true);
   const [progres, setProgres] = useState<number | null>(null);
   const [prepare, setPrepare] = useState(false);
   const canvas = useRef<HTMLCanvasElement>(null);
   const el = useRef<HTMLVideoElement>(null);
   const lecture = useRef<{ t0: number; ctx: AudioContext; an: AnalyserNode; arret: () => void } | null>(null);
+  const total = finProjet(projet);
   const reste = Math.max(0, plan.clipsIA - moi.clipsUtilises);
   const fin = Math.min(duree, Math.max(1, total - debut));
 
-  useEffect(() => { engine.duree(projet).then(setTotal, () => {}); }, [projet.pistes]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setJob(localStorage.getItem('cabine.clip')); return () => lecture.current?.arret(); }, []);
 
   // Suivi du rendu IA, y compris après fermeture de l'app.

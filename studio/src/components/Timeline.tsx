@@ -1,0 +1,320 @@
+'use client';
+import { useEffect, useRef, useState } from 'react';
+import { engine } from '@/audio/engine';
+import { aimanter, finProjet, rogner } from '@/lib/edition';
+import { getPreset } from '@/lib/presets';
+import type { Clip, Project } from '@/lib/project';
+
+const REGLE = 24;
+const RANG = 50;
+const APPUI = 320; // ms avant qu'un doigt posé attrape un morceau
+const PAR_S = 200; // pics précalculés par seconde
+const ZOOM_MAX = 400;
+
+const pics = new Map<string, Float32Array | null>();
+const sources = new Map<string, number>();
+function picsDe(id: string, pret: () => void): Float32Array | null {
+  const p = pics.get(id);
+  if (p !== undefined) return p;
+  pics.set(id, null);
+  engine.brut(id).then((b) => {
+    const x = b.getChannelData(0), n = Math.ceil(b.duration * PAR_S), out = new Float32Array(n), pas = b.sampleRate / PAR_S;
+    for (let i = 0; i < n; i++) {
+      let m = 0;
+      for (let k = Math.floor(i * pas), f = Math.min(x.length, Math.floor((i + 1) * pas)); k < f; k += 3) m = Math.max(m, Math.abs(x[k]));
+      out[i] = m;
+    }
+    sources.set(id, b.duration);
+    pics.set(id, out);
+    pret();
+  }).catch(() => pics.delete(id));
+  return null;
+}
+
+type Geste =
+  | { mode: 'lecture'; pos: number }
+  | { mode: 'deplace'; origine: Clip; clip: Clip; prise: number }
+  | { mode: 'rogne'; origine: Clip; clip: Clip; bord: 'gauche' | 'droite' };
+
+export default function Timeline(props: {
+  projet: Project; choisie: string | null; clipId: string | null; rec: boolean; aimant: boolean;
+  setAimant: (a: boolean) => void; onChoisir: (piste: string | null, clip: string | null) => void;
+  onPlacer: (pos: number) => void; onClip: (c: Clip) => void;
+}) {
+  const { projet, choisie, rec, aimant } = props;
+  const defile = useRef<HTMLDivElement>(null);
+  const toile = useRef<HTMLCanvasElement>(null);
+  const etat = useRef(props);
+  etat.current = props;
+  const [zoom, setZoom] = useState(1);
+  const [large, setLarge] = useState(300);
+  const total = Math.max(20, finProjet(projet) + 4);
+  const pps = Math.min(Math.max(ZOOM_MAX, large / total), (large / total) * zoom);
+  const vue = useRef({ pps, total });
+  const ancre = useRef<{ t: number; x: number } | null>(null);
+  const rangs = projet.pistes.length + (rec || !projet.pistes.length ? 1 : 0);
+  const haut = REGLE + rangs * RANG;
+
+  // Garde le même instant sous les doigts quand l'échelle change.
+  if (vue.current.pps !== pps || vue.current.total !== total) vue.current = { pps, total };
+  useEffect(() => {
+    if (ancre.current && defile.current) defile.current.scrollLeft = ancre.current.t * pps - ancre.current.x;
+    ancre.current = null;
+  }, [pps]);
+  const zoomer = (f: number, x?: number) => {
+    const d = defile.current!;
+    const tete = engine.position * pps - d.scrollLeft;
+    const cx = x ?? (tete >= 0 && tete <= large ? tete : large / 2);
+    ancre.current ??= { t: (d.scrollLeft + cx) / pps, x: cx };
+    setZoom((z) => Math.max(1, Math.min((ZOOM_MAX * total) / large, z * f)));
+  };
+  const zoomerRef = useRef(zoomer);
+  zoomerRef.current = zoomer;
+
+  useEffect(() => {
+    const o = new ResizeObserver(([e]) => setLarge(Math.max(50, e.contentRect.width)));
+    o.observe(defile.current!);
+    return () => o.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const d = defile.current!, c = toile.current!, g = c.getContext('2d')!;
+    let geste: Geste | null = null, minuteur: ReturnType<typeof setTimeout> | undefined;
+    let appui: { x: number; y: number; t: number; id: number; bouge: boolean } | null = null;
+    let dernierX = 0, sale = true, signature = '', avaitTete = true, pince = 0, raf = 0;
+    const niveaux: [number, number][] = [];
+    const micro = new Float32Array(512);
+
+    const instant = (clientX: number) => (clientX - d.getBoundingClientRect().left + d.scrollLeft) / vue.current.pps;
+    const viser = (clientX: number, clientY: number) => {
+      const r = d.getBoundingClientRect(), t = instant(clientX), i = Math.floor((clientY - r.top - REGLE) / RANG);
+      const piste = clientY - r.top < REGLE ? undefined : etat.current.projet.pistes[i];
+      // Le dernier dessiné est au-dessus : on cherche depuis la fin.
+      const clip = piste && [...piste.clips].reverse().find((x) => t >= x.debut && t <= x.debut + x.duree);
+      return { t, piste, clip, regle: clientY - r.top < REGLE };
+    };
+    const suivre = (clientX: number) => {
+      if (!geste) return;
+      const { aimant: a, projet: p } = etat.current;
+      const t = instant(clientX);
+      const cale = (s: number) => (a ? aimanter(s, p.bpm) : s);
+      if (geste.mode === 'lecture') geste.pos = Math.max(0, Math.min(vue.current.total, t));
+      else if (geste.mode === 'deplace') geste.clip = { ...geste.origine, debut: Math.max(0, cale(t - geste.prise)) };
+      else geste.clip = rogner(geste.origine, geste.bord, cale(t), sources.get(geste.origine.audioId) ?? geste.origine.de + geste.origine.duree);
+      sale = true;
+    };
+    const attraper = (clip: Clip, t: number) => {
+      geste = { mode: 'deplace', origine: clip, clip, prise: t - clip.debut };
+      const piste = etat.current.projet.pistes.find((x) => x.clips.includes(clip));
+      etat.current.onChoisir(piste?.id ?? null, clip.id);
+      navigator.vibrate?.(15);
+      sale = true;
+    };
+
+    const bas = (e: PointerEvent) => {
+      if (!e.isPrimary || e.button || etat.current.rec) return;
+      const v = viser(e.clientX, e.clientY);
+      appui = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, bouge: false };
+      dernierX = e.clientX;
+      if (e.pointerType === 'mouse') d.setPointerCapture(e.pointerId);
+      if (v.regle) { geste = { mode: 'lecture', pos: v.t }; sale = true; return; }
+      const choisi = v.piste?.clips.find((x) => x.id === etat.current.clipId);
+      if (choisi) {
+        const { pps: k } = vue.current, dedans = Math.min(14, (choisi.duree * k) / 4);
+        const g1 = (v.t - choisi.debut) * k, g2 = (v.t - choisi.debut - choisi.duree) * k;
+        const bord = g1 > -18 && g1 < dedans ? 'gauche' : g2 < 18 && g2 > -dedans ? 'droite' : null;
+        if (bord) { geste = { mode: 'rogne', origine: choisi, clip: choisi, bord }; sale = true; return; }
+      }
+      if (v.clip) {
+        const cible = v.clip;
+        minuteur = setTimeout(() => { if (appui && !appui.bouge) attraper(cible, v.t); }, APPUI);
+      }
+    };
+    const glisse = (e: PointerEvent) => {
+      if (!appui || e.pointerId !== appui.id) return;
+      dernierX = e.clientX;
+      if (!geste && Math.hypot(e.clientX - appui.x, e.clientY - appui.y) > 8) {
+        clearTimeout(minuteur);
+        // À la souris, pas de défilement au doigt à protéger : on attrape tout de suite.
+        if (e.pointerType === 'mouse' && !appui.bouge) { const v = viser(appui.x, appui.y); if (v.clip) attraper(v.clip, v.t); }
+        appui.bouge = true;
+      }
+      suivre(e.clientX);
+    };
+    const fin = (e: PointerEvent) => {
+      if (!appui || e.pointerId !== appui.id) return;
+      clearTimeout(minuteur);
+      const fini = geste, tape = !geste && !appui.bouge;
+      const { x, y } = appui;
+      geste = null; appui = null; sale = true;
+      if (e.type === 'pointercancel') return;
+      if (fini?.mode === 'lecture') etat.current.onPlacer(fini.pos);
+      else if (fini && (fini.clip.debut !== fini.origine.debut || fini.clip.duree !== fini.origine.duree)) etat.current.onClip(fini.clip);
+      else if (tape) {
+        const v = viser(x, y);
+        etat.current.onChoisir(v.piste?.id ?? null, v.clip?.id ?? null);
+        etat.current.onPlacer(Math.max(0, v.t));
+      }
+    };
+    const ecart = (e: TouchEvent) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    const touche = (e: TouchEvent) => {
+      if (e.touches.length === 2) { clearTimeout(minuteur); geste = null; appui = null; pince = ecart(e); sale = true; }
+    };
+    // Tant qu'on tient un morceau, la page ne doit pas défiler sous le doigt.
+    const toucheGlisse = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pince) {
+        e.preventDefault();
+        const n = ecart(e);
+        if (Math.abs(n / pince - 1) > 0.02) {
+          zoomerRef.current(n / pince, (e.touches[0].clientX + e.touches[1].clientX) / 2 - d.getBoundingClientRect().left);
+          pince = n;
+        }
+      } else if (geste) e.preventDefault();
+    };
+    const toucheFin = () => { pince = 0; };
+    const menu = (e: Event) => e.preventDefault();
+
+    const dessiner = () => {
+      const { projet: p, rec: enPrise, clipId } = etat.current, { pps: k, total: tt } = vue.current;
+      const W = d.clientWidth, H = c.clientHeight, px = window.devicePixelRatio || 1;
+      // Morceau tenu près d'un bord de l'écran : la timeline avance.
+      if (geste && geste.mode !== 'lecture') {
+        const x = dernierX - d.getBoundingClientRect().left;
+        const v = x > W - 28 ? 5 : x < 28 && d.scrollLeft > 0 ? -5 : 0;
+        if (v) { d.scrollLeft += v; suivre(dernierX); }
+      }
+      const pos = geste?.mode === 'lecture' ? geste.pos : engine.position;
+      if (enPrise && engine.entree) {
+        engine.entree.getFloatTimeDomainData(micro);
+        niveaux.push([pos, micro.reduce((m, v) => Math.max(m, Math.abs(v)), 0)]);
+      } else if (niveaux.length) niveaux.length = 0;
+      let xt = pos * k - d.scrollLeft;
+      if (engine.joue && avaitTete && xt > W - 2) { d.scrollLeft += W * 0.8; xt = pos * k - d.scrollLeft; }
+      avaitTete = xt >= 0 && xt <= W;
+      const s = `${pos}|${d.scrollLeft}|${k}|${tt}|${W}|${H}|${clipId}|${enPrise}|${px}`;
+      if (!sale && s === signature) return;
+      sale = false; signature = s;
+      if (c.width !== Math.round(W * px) || c.height !== Math.round(H * px)) { c.width = Math.round(W * px); c.height = Math.round(H * px); }
+      g.setTransform(px, 0, 0, px, 0, 0);
+      g.clearRect(0, 0, W, H);
+      const sl = d.scrollLeft;
+
+      // Règle en mesures et grille en temps
+      const noire = 60 / p.bpm;
+      let saut = 1;
+      while (saut * 4 * noire * k < 38) saut *= 2;
+      g.font = "600 11px 'Archivo Variable', sans-serif";
+      for (let m = Math.floor(sl / k / (4 * noire) / saut) * saut; m * 4 * noire * k - sl < W; m += saut) {
+        const x = m * 4 * noire * k - sl;
+        g.fillStyle = '#1f2b1740'; g.fillRect(x, 0, 1, H);
+        g.fillStyle = '#1f2b17'; g.fillText(String(m + 1), x + 4, 16);
+      }
+      if (noire * k > 16) {
+        g.fillStyle = '#1f2b171c';
+        const pas = noire * k > 90 ? noire / 4 : noire;
+        for (let i = Math.floor(sl / k / pas); i * pas * k - sl < W; i++) g.fillRect(i * pas * k - sl, REGLE, 1, H);
+      }
+
+      p.pistes.forEach((t, i) => {
+        const y = REGLE + i * RANG;
+        g.fillStyle = '#1f2b1738'; g.fillRect(0, y, W, 1);
+        const efface = t.muet || (p.pistes.some((o) => o.solo) && !t.solo);
+        for (const brut of t.clips) {
+          const tenu = geste && geste.mode !== 'lecture' && geste.origine.id === brut.id;
+          const cl = tenu ? (geste as { clip: Clip }).clip : brut;
+          const x0 = cl.debut * k - sl, w = cl.duree * k;
+          if (x0 > W || x0 + w < 0) continue;
+          const sel = cl.id === clipId, hy = y + 4 - (tenu ? 2 : 0), hh = RANG - 7;
+          g.globalAlpha = efface ? 0.3 : 1;
+          g.fillStyle = sel ? '#1f2b17' : t.type === 'instru' ? '#56684a40' : '#1f2b1733';
+          g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 3); g.fill();
+          const pk = picsDe(cl.audioId, () => { sale = true; });
+          if (pk) {
+            g.fillStyle = sel ? '#b9c8a0' : t.type === 'instru' ? '#56684a' : '#1f2b17';
+            const pas = 3;
+            for (let x = Math.max(0, Math.ceil(-x0 / pas) * pas); x < w - 2 && x0 + x < W; x += pas) {
+              const a = Math.floor((cl.de + x / k) * PAR_S), b = Math.max(a + 1, Math.floor((cl.de + (x + pas) / k) * PAR_S));
+              let m = 0;
+              for (let n = a; n < b && n < pk.length; n++) m = Math.max(m, pk[n]);
+              const h = Math.max(1, Math.min(1, m * 1.3) * (hh - 8));
+              g.fillRect(x0 + x + 1, hy + (hh - h) / 2, 2, h);
+            }
+          }
+          if (sel && w > 24) { // poignées pour rogner
+            g.fillStyle = '#c9231a';
+            g.beginPath(); g.roundRect(x0 + 1, hy, 7, hh, 3); g.roundRect(x0 + w - 8, hy, 7, hh, 3); g.fill();
+          }
+          g.globalAlpha = 1;
+          if (tenu && geste && geste.mode !== 'lecture') {
+            const o = geste.origine;
+            const e = geste.mode === 'deplace' ? cl.debut - o.debut : cl.duree - o.duree;
+            const txt = `${e < 0 ? '−' : '+'} ${Math.abs(e) < 1 ? `${Math.round(Math.abs(e) * 1000)} ms` : `${Math.abs(e).toFixed(2).replace('.', ',')} s`}`;
+            const lw = g.measureText(txt).width + 12, lx = Math.max(2, Math.min(W - lw - 2, x0));
+            g.fillStyle = '#c9231a'; g.fillRect(lx, 3, lw, 18);
+            g.fillStyle = '#fff6f4'; g.fillText(txt, lx + 6, 16);
+          }
+        }
+      });
+      const y = REGLE + p.pistes.length * RANG;
+      if (enPrise) {
+        g.fillStyle = '#c9231a';
+        for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (RANG - 12)); g.fillRect(t * k - sl, y + (RANG - h) / 2, 2, h); }
+      } else if (!p.pistes.length) { g.fillStyle = '#1f2b17'; g.fillText('Choisis une instru pour commencer', 10, y + 29); }
+      g.fillStyle = '#c9231a';
+      g.fillRect(xt - 1, 0, 2, H);
+      g.beginPath(); g.moveTo(xt - 6, 0); g.lineTo(xt + 6, 0); g.lineTo(xt, 9); g.fill();
+    };
+    const boucle = () => { dessiner(); raf = requestAnimationFrame(boucle); };
+    raf = requestAnimationFrame(boucle);
+    redessiner.current = () => { sale = true; };
+
+    d.addEventListener('pointerdown', bas);
+    d.addEventListener('pointermove', glisse);
+    d.addEventListener('pointerup', fin);
+    d.addEventListener('pointercancel', fin);
+    d.addEventListener('touchstart', touche, { passive: true });
+    d.addEventListener('touchmove', toucheGlisse, { passive: false });
+    d.addEventListener('touchend', toucheFin);
+    d.addEventListener('contextmenu', menu);
+    return () => {
+      cancelAnimationFrame(raf); clearTimeout(minuteur);
+      d.removeEventListener('pointerdown', bas);
+      d.removeEventListener('pointermove', glisse);
+      d.removeEventListener('pointerup', fin);
+      d.removeEventListener('pointercancel', fin);
+      d.removeEventListener('touchstart', touche);
+      d.removeEventListener('touchmove', toucheGlisse);
+      d.removeEventListener('touchend', toucheFin);
+      d.removeEventListener('contextmenu', menu);
+    };
+  }, []);
+  const redessiner = useRef(() => {});
+  useEffect(() => { redessiner.current(); }, [projet]);
+
+  return (
+    <>
+      <div className="tl">
+        <div className="tl-noms">
+          {projet.pistes.map((t) => (
+            <button key={t.id} className="piste-nom" aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
+              <span>{t.nom}</span><small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small>
+            </button>
+          ))}
+          {(rec || !projet.pistes.length) && <span className="piste-nom">{rec ? 'Prise' : 'Vide'}</span>}
+        </div>
+        <div className="tl-defile" ref={defile}>
+          <canvas ref={toile} style={{ width: large, height: haut }} role="img" aria-label="Morceaux sur la timeline. Appui long pour déplacer." />
+          <div style={{ width: total * pps, height: 0 }} />
+        </div>
+      </div>
+      {projet.pistes.length > 0 && (
+        <div className="tl-pied">
+          <span>Appui long : déplacer</span>
+          <button className="pousse" aria-pressed={aimant} onClick={() => props.setAimant(!aimant)}>Aimant</button>
+          <button aria-label="Dézoomer" onClick={() => zoomer(1 / 1.6)}>−</button>
+          <button aria-label="Zoomer" onClick={() => zoomer(1.6)}>+</button>
+        </div>
+      )}
+    </>
+  );
+}
