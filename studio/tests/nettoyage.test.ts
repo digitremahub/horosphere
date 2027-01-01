@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chargerRnnoise } from '../src/audio/rnnoise.ts';
-import { PROPRE, nettoyer } from '../src/audio/nettoyage.ts';
+import { PROPRE, courbeTimbre, dureeEcho, nettoyer } from '../src/audio/nettoyage.ts';
 
 const SR = 48000;
 let g = 42;
@@ -15,7 +15,7 @@ const db = (x: Float32Array, a: number, b: number) => {
 // Phrases de 1 s séparées par 0,5 s de silence.
 const parle = (t: number) => t % 1.5 < 1;
 const voix = (i: number, a = 0.2) => { const t = i / SR; let s = 0; if (parle(t)) for (let h = 1; h <= 12; h++) s += (a / h) * Math.sin(2 * Math.PI * (140 + 12 * Math.sin(5 * t)) * h * t); return s; };
-const seul = { ...PROPRE, sifflantes: 0, niveau: false };
+const seul = { ...PROPRE, sifflantes: 0, niveau: false, piece: 0, timbre: 0 };
 
 test('le souffle baisse nettement dans les silences, la voix reste intacte', () => {
   const pur = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i));
@@ -78,4 +78,12 @@ test('RNNoise se charge, sans décalage ni valeur folle', async () => {
   assert.ok(Math.abs(best[0]) <= 8, `décalage ${best[0]}`);
   assert.ok(y.every((v) => Math.abs(v) < 1.1));
   assert.equal(sep(new Float32Array(10)).y.length, 10);
+});
+test('une pièce mate n’est pas touchée, un timbre étouffé est rouvert', () => {
+  const x = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i) + 0.0005 * alea());
+  assert.equal(dureeEcho(x, SR, null), 0);
+  let l = 0;
+  const sourd = x.map((v) => (l += 0.15 * (v - l)));
+  const a = courbeTimbre(x, SR, 1, null), b = courbeTimbre(sourd, SR, 1, null);
+  assert.ok(b[15] > a[15] - 0.01 && b.every((v) => Math.abs(v) <= 6), [...b].join());
 });

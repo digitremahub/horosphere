@@ -4,8 +4,8 @@
 
 import type { Voix } from './rnnoise.ts';
 
-export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean };
-export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true };
+export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean; /** Écho de la pièce. */ piece?: number; /** Timbre ramené vers une voix de studio. */ timbre?: number };
+export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true, piece: 0.5, timbre: 0.6 };
 
 export function creerFFT(n: number) {
   const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2), rev = new Uint16Array(n);
@@ -98,6 +98,10 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
   const bin = (f: number) => Math.min(M - 1, Math.round((f * N) / sr));
   const b500 = bin(500), b4k = bin(4000), b5k = bin(5000), b11k = bin(11000);
   let gs = 1;
+  const rt = o.piece ? dureeEcho(x, sr, porte) : 0;
+  const RETARD = Math.max(1, Math.round((0.045 * sr) / pas));
+  const chute = rt ? 10 ** ((-6 * RETARD * pas) / sr / rt) * (o.piece ?? 0) * 1.6 : 0;
+  const passe = Array.from({ length: RETARD }, () => new Float32Array(M));
   for (let t = 0; t < trames; t++) {
     charger(t); fft(re, im);
     let medium = 1e-9, haut = 0;
@@ -111,6 +115,13 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
         avant[b] = g * g * post;
         gain[b] = g;
       } else gain[b] = 1;
+      if (chute) {
+        // L'écho tardif est l'énergie d'il y a 45 ms, affaiblie par la pièce.
+        const q = passe[t % RETARD];
+        const tard = q[b] * chute;
+        q[b] = Math.max(p, q[b] * 0.5);
+        gain[b] *= Math.sqrt(Math.max(0.06, 1 - tard / (p + 1e-12)));
+      }
       if (b >= b500 && b < b4k) medium += p * gain[b] ** 2;
       else if (b >= b5k && b < b11k) haut += p * gain[b] ** 2;
     }
@@ -127,6 +138,7 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
     for (let i = Math.max(0, -d); i < N && d + i < out.length; i++) out[d + i] += (re[i] * fen[i]) / N;
   }
 
+  if (o.timbre) equilibrer(out, sr, o.timbre, porte);
   if (o.niveau) egaliser(out, sr, porte);
   if (porte) {
     const sol = (1 - o.bruit) ** 4;
@@ -166,5 +178,97 @@ function egaliser(x: Float32Array, sr: number, porte: Float32Array | null) {
   for (let i = 0; i < x.length; i++) {
     const p = i / pas, a = Math.min(n - 1, Math.floor(p)), b = Math.min(n - 1, a + 1);
     x[i] *= gains[a] + (gains[b] - gains[a]) * (p - a);
+  }
+}
+
+/** Durée de l'écho (RT60) lue sur les fins de mots ; 0 si la pièce est mate. */
+export function dureeEcho(x: Float32Array, sr: number, porte: Float32Array | null): number {
+  const pas = Math.round(sr * 0.01), n = Math.floor(x.length / pas);
+  const db = new Float32Array(n);
+  for (let t = 0; t < n; t++) { let s = 1e-12; for (let i = t * pas; i < (t + 1) * pas; i++) s += x[i] * x[i]; db[t] = 10 * Math.log10(s / pas); }
+  const tri = [...db].sort((a, b) => a - b);
+  const sol = quantile(tri, 0.05), fort = quantile(tri, 0.95);
+  const pentes: number[] = [];
+  for (let t = 1; t < n - 1; t++) {
+    if (db[t] < fort - 15 || db[t] < db[t - 1]) continue;
+    // Descente libre : de -5 à -20 dB sous le sommet, sans remontée, loin du souffle.
+    let a = -1, u = t + 1, min = db[t];
+    for (; u < n && db[u] < min + 1.5; u++) {
+      min = Math.min(min, db[u]);
+      if (a < 0 && db[u] < db[t] - 5) a = u;
+      if (db[u] < db[t] - 20 || db[u] < sol + 6) break;
+    }
+    if (a > 0 && u < n && u - a >= 3 && db[a] - db[u] > 7) pentes.push((db[a] - db[u]) / ((u - a) * 0.01));
+  }
+  if (pentes.length < 4) return 0;
+  pentes.sort((a, b) => a - b);
+  const rt = 60 / quantile(pentes, 0.5);
+  return rt < 0.28 || (porte && !porte.some((v) => v > 0.5)) ? 0 : Math.min(1.2, rt);
+}
+
+// Spectre moyen d'une voix captée de près, en tiers d'octave (Byrne et al., 1994).
+const TIERS = [100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000];
+const VOIX = [54.4, 57.7, 56.8, 60.2, 60.3, 59, 62.1, 62.1, 60.5, 56.8, 53.7, 53, 52, 48.7, 48.1, 46.8, 45.6, 44.5, 44.3, 43.7, 43.4, 41.3, 40.7];
+
+/** Corrections en dB par tiers d'octave, bornées et lissées. */
+export function courbeTimbre(x: Float32Array, sr: number, force: number, porte: Float32Array | null): Float32Array {
+  const N = 2048, fft = creerFFT(N), re = new Float32Array(N), im = new Float32Array(N), P = new Float64Array(N / 2);
+  const cadres: number[] = [], e: number[] = [];
+  for (let d = 0; d + N < x.length; d += N) { let s = 0; for (let i = d; i < d + N; i += 2) s += x[i] * x[i]; cadres.push(d); e.push(s); }
+  const seuil = Math.max(1e-6, ...e) * 0.01;
+  let nb = 0;
+  cadres.forEach((d, k) => {
+    if (e[k] < seuil || (porte && (porte[Math.floor((d + N / 2) / PAS_V)] ?? 0) < 0.5)) return;
+    for (let i = 0; i < N; i++) { re[i] = x[d + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N)); im[i] = 0; }
+    fft(re, im);
+    for (let b = 0; b < N / 2; b++) P[b] += re[b] ** 2 + im[b] ** 2;
+    nb++;
+  });
+  const c = new Float32Array(TIERS.length);
+  if (nb < 15) return c; // trop court pour juger un timbre
+  const niv = TIERS.map((f) => {
+    const a = Math.max(1, Math.floor((f * 0.89 * N) / sr)), b = Math.min(N / 2 - 1, Math.max(a + 1, Math.ceil((f * 1.12 * N) / sr)));
+    let s = 0;
+    for (let i = a; i < b; i++) s += P[i];
+    return 10 * Math.log10((s / (b - a)) * f * 0.23 + 1e-12);
+  });
+  const moy = (v: number[]) => v.slice(3, 18).reduce((a, b) => a + b, 0) / 15;
+  const m1 = moy(niv), m2 = moy(VOIX);
+  const brut = niv.map((v, i) => VOIX[i] - m2 - (v - m1));
+  for (let i = 0; i < c.length; i++) {
+    // Un tiers d'octave isolé, c'est une note chantée ; on ne corrige que la tendance.
+    let s = 0, p = 0;
+    for (let j = Math.max(0, i - 3); j <= Math.min(c.length - 1, i + 3); j++) { const w = 4 - Math.abs(i - j); s += brut[j] * w; p += w; }
+    // Plus de 25 dB de manque : le micro ne capte rien là, monter n'amènerait que du souffle.
+    c[i] = brut[i] > 25 ? 0 : Math.max(-6, Math.min(TIERS[i] < 200 ? 3 : 6, (s / p) * force));
+  }
+  return c;
+}
+
+function equilibrer(x: Float32Array, sr: number, force: number, porte: Float32Array | null) {
+  const c = courbeTimbre(x, sr, force, porte);
+  if (!c.some((v) => Math.abs(v) > 0.3)) return;
+  // Filtre à phase linéaire, appliqué par blocs.
+  const N = 2048, L = 1024, fft = creerFFT(N);
+  const g = (f: number) => {
+    if (f <= TIERS[0]) return c[0];
+    for (let i = 1; i < TIERS.length; i++) if (f < TIERS[i]) return c[i - 1] + ((c[i] - c[i - 1]) * Math.log(f / TIERS[i - 1])) / Math.log(TIERS[i] / TIERS[i - 1]);
+    return c[c.length - 1];
+  };
+  const hr = new Float32Array(N), hi = new Float32Array(N);
+  for (let b = 0; b <= N / 2; b++) hr[b] = hr[(N - b) % N] = 10 ** (g((b * sr) / N) / 20);
+  fft(hi, hr);
+  const H = new Float32Array(N), Hi = new Float32Array(N);
+  for (let i = 0; i < L; i++) H[i] = (hr[(i - L / 2 + N) % N] / N) * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / L));
+  fft(H, Hi);
+  const src = x.slice(), re = new Float32Array(N), im = new Float32Array(N);
+  x.fill(0);
+  for (let d = 0; d < src.length; d += L) {
+    re.fill(0); im.fill(0);
+    re.set(src.subarray(d, d + L));
+    fft(re, im);
+    for (let b = 0; b < N; b++) { const r = re[b] * H[b] - im[b] * Hi[b]; im[b] = re[b] * Hi[b] + im[b] * H[b]; re[b] = r; }
+    fft(im, re);
+    for (let i = 0; i < N; i++) { const k = d + i - L / 2; if (k >= 0 && k < x.length) x[k] += re[i] / N; }
   }
 }

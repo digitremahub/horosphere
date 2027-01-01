@@ -3,6 +3,7 @@ import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
 import { PROPRE } from './nettoyage.ts';
+import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
 import { bandeEtroite, meilleurCanal } from './prise.ts';
 import { lireAudio, type AudioData } from './store.ts';
 
@@ -11,6 +12,13 @@ const toBuffer = (a: AudioData, canaux = a.canaux) => {
   canaux.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
   return b;
 };
+
+function assembler(morceaux: Morceau[]) {
+  const zero = morceaux[0].start, d = morceaux[morceaux.length - 1], canal = meilleurCanal(morceaux);
+  const x = new Float32Array(d.start + d.data[0].length - zero);
+  for (const m of morceaux) x.set(m.data[canal] ?? m.data[0], m.start - zero);
+  return { x, zero };
+}
 
 /** Le détecteur de voix n'accepte que du 48 kHz. */
 async function en48k(b: AudioBuffer): Promise<Float32Array> {
@@ -24,7 +32,7 @@ async function en48k(b: AudioBuffer): Promise<Float32Array> {
 }
 
 /** `etroit` : le micro n'a rien capté dans les aigus (Bluetooth, mode appel). */
-export type Prise = { canaux: Float32Array[]; sampleRate: number; etroit: boolean };
+export type Prise = { canaux: Float32Array[]; sampleRate: number; etroit: boolean; micro: Micro };
 type Morceau = { data: Float32Array[]; start: number };
 
 export class Engine {
@@ -40,10 +48,12 @@ export class Engine {
   private lecture = 0;
   analyser?: AnalyserNode;
   entree?: AnalyserNode;
+  /** Un casque Bluetooth était branché à la dernière ouverture du micro. */
+  casqueSansFil = false;
   private t0 = 0;
   private p0 = 0;
   joue = false;
-  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number };
+  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number; retard: number; micro: Micro };
 
   /** À appeler depuis un geste utilisateur (exigence iOS). */
   async contexte(): Promise<AudioContext> {
@@ -55,6 +65,22 @@ export class Engine {
     }
     if (this.ctx.state !== 'running') await this.ctx.resume();
     return this.ctx;
+  }
+
+  /** Le moteur tourne à la fréquence du micro : sinon iOS convertit à la volée,
+   *  avec des craquements. */
+  private async accorder(sr?: number) {
+    const vieux = this.ctx;
+    if (!vieux || !sr || sr < 44100 || sr === vieux.sampleRate) return;
+    const neuf = new AudioContext({ latencyHint: 'interactive', sampleRate: sr });
+    await Promise.race([neuf.resume(), new Promise((res) => setTimeout(res, 800))]);
+    if (neuf.state !== 'running') return void neuf.close();
+    this.couper();
+    this.ctx = neuf;
+    this.analyser = neuf.createAnalyser();
+    this.analyser.fftSize = 1024;
+    this.analyser.connect(neuf.destination);
+    vieux.close().catch(() => {});
   }
 
   async brut(audioId: string): Promise<AudioBuffer> {
@@ -99,7 +125,7 @@ export class Engine {
   /** Nettoyage et AutoPitch compris. Résultat gardé en cache. */
   private async buffer(audioId: string, t: Track, p: Project): Promise<AudioBuffer> {
     const brut = await this.brut(audioId);
-    const propre = t.propre ?? PROPRE;
+    const propre = { ...PROPRE, ...t.propre };
     if (t.type === 'instru' || (!t.autopitch.actif && !propre.actif)) return brut;
     const o = {
       propre: propre.actif ? propre : null,
@@ -169,21 +195,31 @@ export class Engine {
     return Math.max(this.p0, this.p0 + this.ctx.currentTime - this.t0);
   }
 
-  async jouer(p: Project, de: number, decompte = 0): Promise<boolean> {
+  async jouer(p: Project, de: number, decompte = 0, fond?: AudioBuffer | null): Promise<boolean> {
     const moi = ++this.lecture;
     const ctx = await this.contexte();
-    const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
+    const bufs = fond === undefined ? await Promise.all(p.pistes.map((t) => this.buffers(t, p))) : [];
     if (moi !== this.lecture) return false; // arrêté ou relancé entre-temps
     this.couper();
     const noire = 60 / p.bpm;
     const debut = ctx.currentTime + 0.12;
     this.t0 = debut + decompte * noire;
     this.p0 = de;
-    const m = this.monter(ctx, p, bufs, this.t0, de);
-    m.master.sortie.connect(this.analyser!);
-    this.master = m.master.sortie;
-    this.gains = m.gains;
-    this.sources = m.sources;
+    if (fond === undefined) {
+      const m = this.monter(ctx, p, bufs, this.t0, de);
+      m.master.sortie.connect(this.analyser!);
+      this.master = m.master.sortie;
+      this.gains = m.gains;
+      this.sources = m.sources;
+    } else if (fond) {
+      const s = ctx.createBufferSource();
+      s.buffer = fond;
+      s.connect(this.analyser!);
+      s.start(this.t0);
+      this.master = s;
+      this.gains = new Map();
+      this.sources = [s];
+    }
     for (let i = 0; i < decompte; i++) {
       const o = ctx.createOscillator(), g = ctx.createGain(), t = debut + i * noire;
       o.frequency.value = i === 0 ? 1500 : 1000;
@@ -222,37 +258,101 @@ export class Engine {
     }
   }
 
-  async enregistrer(p: Project, de: number, sansCasque = false): Promise<void> {
+  private async ouvrirMicro(casque: Casque): Promise<{ stream: MediaStream; micro: Micro }> {
+    if (!navigator.mediaDevices) throw new Error('Le micro demande une connexion sécurisée (https).');
     // iOS : sans ça, le micro peut rester en qualité dictée.
     const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
     if (session) session.type = 'play-and-record';
-    const ctx = await this.contexte();
-    if (!navigator.mediaDevices) throw new Error('Le micro demande une connexion sécurisée (https).');
     // Les traitements « appel téléphonique » écrasent la voix : on les coupe,
     // sauf sans casque, où seul l'anti-écho retire l'instru du haut-parleur.
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: sansCasque, noiseSuppression: sansCasque, autoGainControl: false, sampleRate: 48000, ...{ voiceIsolation: sansCasque } },
+    const appel = casque === 'aucun';
+    const ouvrir = (deviceId?: string) => navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: appel, noiseSuppression: appel, autoGainControl: false, sampleRate: 48000, ...{ voiceIsolation: appel }, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) },
     });
+    let stream = await ouvrir();
+    const piste = () => stream.getAudioTracks()[0];
+    const lire = () => decrire({ deviceId: piste().getSettings().deviceId ?? '', label: piste().label });
+    let micro = lire();
     try {
-      await ctx.audioWorklet.addModule('/recorder-worklet.js');
-      const src = ctx.createMediaStreamSource(stream);
-      const node = new AudioWorkletNode(ctx, 'recorder', { numberOfOutputs: 0 });
-      const morceaux: Morceau[] = [];
-      const fin = new Promise<void>((res) => {
-        node.port.onmessage = (e) => (e.data.fin ? res() : morceaux.push(e.data));
-      });
+      // Les noms des micros ne sont lisibles qu'une fois l'accès accordé.
+      const tous = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput').map(decrire);
+      const autre = remplacant(micro, tous);
+      this.casqueSansFil = tous.some((m) => m.sansFil) || (autre !== null && !micro.telephone);
+      if (autre && autre.id !== micro.id) {
+        // Fermer d'abord : tant que le micro du casque est ouvert, tout reste en qualité appel.
+        stream.getTracks().forEach((t) => t.stop());
+        try { stream = await ouvrir(autre.id); } catch { stream = await ouvrir(); }
+        micro = lire();
+        await new Promise((res) => setTimeout(res, 400)); // le casque repasse en qualité musique
+      }
+    } catch (e) { stream.getTracks().forEach((t) => t.stop()); throw e; }
+    return { stream, micro };
+  }
+
+  private async capter(stream: MediaStream) {
+    await this.accorder(stream.getAudioTracks()[0].getSettings().sampleRate);
+    const ctx = await this.contexte();
+    await ctx.audioWorklet.addModule('/recorder-worklet.js');
+    const src = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'recorder', { numberOfOutputs: 0 });
+    const morceaux: Morceau[] = [];
+    const fin = new Promise<void>((res) => {
+      node.port.onmessage = (e) => (e.data.fin ? res() : morceaux.push(e.data));
+    });
+    src.connect(node);
+    return { ctx, src, node, morceaux, fin };
+  }
+
+  /** `retard` (s) : trajet mesuré casque → micro ; à défaut, celui qu'annonce le téléphone. */
+  async enregistrer(p: Project, de: number, casque: Casque = 'filaire', retard?: number): Promise<void> {
+    await this.contexte();
+    // Pendant la prise, le téléphone ne joue qu'un fichier déjà mixé : les
+    // effets calculés en direct pouvaient créer des micro-coupures.
+    const fond = p.pistes.length && finProjet(p) > de ? await this.rendre(p, de) : null;
+    const { stream, micro } = await this.ouvrirMicro(casque);
+    try {
+      const { ctx, src, node, morceaux, fin } = await this.capter(stream);
       this.entree = ctx.createAnalyser();
       this.entree.fftSize = 512;
-      src.connect(node);
       src.connect(this.entree);
-      const ok = await this.jouer(p, de, 4);
+      const ok = await this.jouer(p, de, 4, fond);
       if (!ok) throw new Error('Enregistrement annulé.');
-      this.rec = { stream, node, src, morceaux, fin, depart: this.t0 };
+      const annonce = ctx.outputLatency || ctx.baseLatency || 0;
+      // Beaucoup de téléphones n'annoncent pas le retard du Bluetooth.
+      this.rec = { stream, node, src, morceaux, fin, depart: this.t0, micro, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce) };
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
       this.entree = undefined;
       throw e;
     }
+  }
+
+  /** Joue des bips dans le casque collé au micro et mesure leur retard (s). */
+  async calibrer(): Promise<number | null> {
+    this.arreter();
+    await this.contexte();
+    const { stream } = await this.ouvrirMicro('bluetooth');
+    try {
+      const { ctx, src, node, morceaux, fin } = await this.capter(stream);
+      const sr = ctx.sampleRate;
+      const b = new AudioBuffer({ length: bip(sr).length, sampleRate: sr });
+      b.copyToChannel(bip(sr), 0);
+      const t0 = ctx.currentTime + 0.8; // le Bluetooth coupe souvent le tout début
+      const instants = [0, 0.9, 1.9, 2.8, 3.9, 4.8].map((t) => t0 + t);
+      for (const t of instants) {
+        const s = ctx.createBufferSource();
+        s.buffer = b;
+        s.connect(ctx.destination);
+        s.start(t);
+      }
+      await new Promise((res) => setTimeout(res, 6600));
+      node.port.postMessage('stop');
+      await Promise.race([fin, new Promise((res) => setTimeout(res, 500))]);
+      src.disconnect();
+      if (!morceaux.length) return null;
+      const { x, zero } = assembler(morceaux);
+      return mesurerRetard(x, sr, instants.map((t) => t - zero / sr));
+    } finally { stream.getTracks().forEach((t) => t.stop()); }
   }
 
   /** Rend la prise calée : l'échantillon 0 correspond à la tête de lecture. */
@@ -268,25 +368,23 @@ export class Engine {
     this.entree = undefined;
     const sr = this.ctx.sampleRate;
     if (!r.morceaux.length) return null;
-    const latence = (this.ctx.outputLatency || this.ctx.baseLatency || 0) + decalageMs / 1000;
-    const zero = r.morceaux[0].start;
-    const dernier = r.morceaux[r.morceaux.length - 1];
-    const tout = new Float32Array(dernier.start + dernier.data[0].length - zero);
-    const canal = meilleurCanal(r.morceaux);
-    for (const m of r.morceaux) tout.set(m.data[canal] ?? m.data[0], m.start - zero);
-    const saut = Math.max(0, Math.round((r.depart + latence) * sr) - zero);
-    const voix = tout.slice(saut);
-    return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr) };
+    const { x, zero } = assembler(r.morceaux);
+    const voix = x.slice(Math.max(0, Math.round((r.depart + r.retard + decalageMs / 1000) * sr) - zero));
+    return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr), micro: r.micro };
+  }
+
+  private async rendre(p: Project, de: number): Promise<AudioBuffer> {
+    const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
+    const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
+    const ctx = new OfflineAudioContext(2, Math.ceil((finProjet(p) - de + queue) * 44100), 44100);
+    const { master } = this.monter(ctx, p, bufs, 0, de);
+    master.sortie.connect(ctx.destination);
+    return ctx.startRendering();
   }
 
   async mixer(p: Project): Promise<AudioBuffer> {
     if (!p.pistes.length) throw new Error('Ajoute une instru ou une prise avant de mixer.');
-    const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
-    const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
-    const ctx = new OfflineAudioContext(2, Math.ceil((finProjet(p) + queue) * 44100), 44100);
-    const { master } = this.monter(ctx, p, bufs, 0, 0);
-    master.sortie.connect(ctx.destination);
-    const b = await ctx.startRendering();
+    const b = await this.rendre(p, 0);
     let pic = 0;
     for (let c = 0; c < 2; c++) for (const v of b.getChannelData(c)) pic = Math.max(pic, Math.abs(v));
     if (pic > 0) {

@@ -4,6 +4,7 @@ import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
 import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
+import type { Casque } from '@/audio/micro';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
 import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset, reglagesDe, type MonPreset } from '@/lib/presets';
@@ -48,7 +49,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   // Réglages de la prochaine prise : elle reprend les derniers utilisés.
   const [prochaine, setProchaine] = useState<Son>(() => sonDe(projet.pistes.findLast((t) => t.type === 'voix')));
   const [miens, setMiens] = useState<MonPreset[]>([]);
-  const [sansCasque, setSansCasque] = useState(false);
+  const [casque, setCasque] = useState<Casque>('filaire');
+  const [retard, setRetard] = useState<number | null>(null);
+  const [bilan, setBilan] = useState<string | null>(null);
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
   const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie'>(projet.pistes.length ? 'voix' : 'instru');
@@ -65,7 +68,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const piste = projet.pistes.find((t) => t.id === choisie);
   const rec = etat === 'rec';
 
-  useEffect(() => { try { setMiens(JSON.parse(localStorage.getItem('cabine.presets') ?? '[]')); } catch { /* liste illisible : on repart de zéro */ } setSansCasque(localStorage.getItem('cabine.sansCasque') === '1'); setDecalage(Number(localStorage.getItem('cabine.decalage') ?? 0)); return () => { engine.finir(0); engine.arreter(); }; }, []);
+  useEffect(() => { try { setMiens(JSON.parse(localStorage.getItem('cabine.presets') ?? '[]')); } catch { /* liste illisible : on repart de zéro */ } setCasque((localStorage.getItem('cabine.casque') as Casque | null) ?? (localStorage.getItem('cabine.sansCasque') === '1' ? 'aucun' : 'filaire')); setRetard(Number(localStorage.getItem('cabine.retard')) || null); setDecalage(Number(localStorage.getItem('cabine.decalage') ?? 0)); return () => { engine.finir(0); engine.arreter(); }; }, []);
   useEffect(() => { engine.reglerNiveaux(projet); }, [projet]);
 
   // Changer le son pendant la lecture la relance au même endroit.
@@ -165,7 +168,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     depart.current = engine.position >= duree && duree > 0 ? 0 : engine.position;
     setEtat('prepare');
     try {
-      await engine.enregistrer(projet, depart.current, sansCasque);
+      await engine.enregistrer(projet, depart.current, casque, casque === 'bluetooth' && retard ? retard : undefined);
       setEtat('rec');
     } catch (e) { engine.arreter(); setEtat('arret'); dire(message(e)); }
   };
@@ -178,14 +181,28 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     b.copyToChannel(prise.canaux[0] as Float32Array<ArrayBuffer>, 0);
     const pic = prise.canaux[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     if (pic > 0.985) dire('Ta voix sature le micro. Recule un peu et refais la prise, le nettoyage ne peut pas le réparer.');
-    else if (prise.etroit) dire('Ton micro enregistre en qualité appel, le son est étouffé. Coupe le Bluetooth ou débranche les écouteurs à micro, puis refais la prise.');
+    else if (prise.etroit) dire('Ton téléphone a gardé le micro du casque, en qualité appel : le son est étouffé. Essaie un casque filaire, ou éteins le Bluetooth et choisis « Sans casque ».');
     else if (pic < 0.03) dire('La prise est très faible. Rapproche-toi du micro, à une main de distance.');
+    if (engine.casqueSansFil && casque === 'filaire') {
+      setCasque('bluetooth');
+      localStorage.setItem('cabine.casque', 'bluetooth');
+      if (!prise.etroit) dire('Casque Bluetooth détecté : règle son retard dans l’onglet Voix, sinon ta voix tombera à côté de l’instru.');
+    }
+    setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
     const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, ...prochaine }, depart.current);
     editer([...projetRef.current.pistes, t]);
     setChoisie(t.id);
     setClipId(t.clips[0].id);
     setOnglet('voix');
     await engine.buffers(t, projet);
+  });
+  const reglerRetard = () => essayer('Écoute des bips, ne bouge pas', async () => {
+    setEtat('arret');
+    const s = await engine.calibrer();
+    if (s === null) return dire('Bips non reconnus. Monte le volume, colle bien l’écouteur au micro du téléphone et recommence.');
+    setRetard(s);
+    localStorage.setItem('cabine.retard', String(s));
+    dire(`Retard du casque : ${Math.round(s * 1000)} ms. Tes prises seront calées dessus.`);
   });
   const supprimer = (t: Track) => {
     editer(projet.pistes.filter((x) => x.id !== t.id));
@@ -251,13 +268,14 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const occupe = tache !== null;
   const vide = !projet.pistes.length && !rec;
 
-  const propre = son.propre ?? PROPRE;
+  const propre = { ...PROPRE, ...son.propre };
   const mien = miens.find(memeSon);
   const info = tache ? `${tache}…`
     : rec ? 'Quatre temps de décompte, puis c’est à toi.'
     : clip ? 'Appui long pour déplacer. Tire les bords pour rogner.'
     : vide ? 'Choisis une instru, mets ton casque, pose ta voix.'
-    : 'Casque filaire conseillé : en Bluetooth, la voix se décale.';
+    : casque === 'bluetooth' ? (retard ? 'Bluetooth : chante dans le micro du téléphone.' : 'Bluetooth : règle d’abord le retard, onglet Voix.')
+    : 'Casque Bluetooth ? Indique-le dans l’onglet Voix.';
 
   return (
     <>
@@ -309,6 +327,20 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             {onglet === 'voix' && (
               <>
                 <section className="groupe">
+                  <div className="rangee entre"><h3>Casque et micro</h3></div>
+                  <div className="pads">
+                    {([['filaire', 'Filaire'], ['bluetooth', 'Bluetooth'], ['aucun', 'Sans casque']] as const).map(([k, n]) => <button key={k} className="pad" aria-pressed={casque === k} onClick={() => { setCasque(k); localStorage.setItem('cabine.casque', k); }}>{n}</button>)}
+                  </div>
+                  <p className="petit" style={{ marginTop: 6 }}>{casque === 'bluetooth' ? 'Chante dans le micro du téléphone, à une main de distance. Le casque sert seulement à écouter : son micro est en qualité appel.' : casque === 'aucun' ? 'L’instru du haut-parleur est retirée du micro. La voix est moins riche qu’avec un casque.' : 'La meilleure qualité, sans retard.'}</p>
+                  {casque === 'bluetooth' && (
+                    <>
+                      <p className="petit" style={{ margin: '8px 0 6px' }}><strong>{retard ? `Retard réglé : ${Math.round(retard * 1000)} ms.` : 'À faire une fois : régler le retard.'}</strong> Monte le volume, colle un écouteur contre le micro en bas du téléphone, puis lance les bips.</p>
+                      <button className="bouton clair plein" disabled={occupe} onClick={reglerRetard}>{retard ? 'Refaire le réglage' : 'Régler le retard du casque'}</button>
+                    </>
+                  )}
+                  {bilan && <p className="petit" style={{ marginTop: 8 }}>{bilan}.</p>}
+                </section>
+                <section className="groupe">
                   <div className="rangee entre">
                     <h3>{voix ? voix.nom : 'Prochaine prise'}</h3>
                     <select className="mini" aria-label="Style de musique" defaultValue="rap">{GENRES.map((g) => <option key={g.slug} value={g.slug} disabled={!g.disponible}>{g.nom}{g.disponible ? '' : ' (bientôt)'}</option>)}</select>
@@ -347,10 +379,11 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     <>
                       <Reglage nom="Anti-bruit" v={propre.bruit} min={0} max={1} pas={0.05} affiche={pct(propre.bruit)} onChange={(bruit) => regle({ propre: { ...propre, bruit } })} />
                       <Reglage nom="Anti « s »" v={propre.sifflantes} min={0} max={1} pas={0.05} affiche={pct(propre.sifflantes)} onChange={(sifflantes) => regle({ propre: { ...propre, sifflantes } })} />
+                      <Reglage nom="Anti-écho" v={propre.piece ?? 0} min={0} max={1} pas={0.05} affiche={pct(propre.piece ?? 0)} onChange={(piece) => regle({ propre: { ...propre, piece } })} />
+                      <Reglage nom="Timbre studio" v={propre.timbre ?? 0} min={0} max={1} pas={0.05} affiche={pct(propre.timbre ?? 0)} onChange={(timbre) => regle({ propre: { ...propre, timbre } })} />
                       <label className="reglage">Volume<span className="petit">Égalise les phrases faibles et fortes</span><button className="bascule" role="switch" aria-checked={propre.niveau} aria-label="Volume régulier" onClick={() => regle({ propre: { ...propre, niveau: !propre.niveau } })} /></label>
                     </>
                   )}
-                  <label className="reglage">Sans casque<span className="petit">Retire l’instru du micro, voix moins riche. Pour les prochaines prises.</span><button className="bascule" role="switch" aria-checked={sansCasque} aria-label="J’enregistre sans casque" onClick={() => { setSansCasque(!sansCasque); localStorage.setItem('cabine.sansCasque', sansCasque ? '0' : '1'); }} /></label>
                 </section>
                 <section className="groupe">
                   <Bascule nom="AutoPitch" on={son.autopitch.actif} onChange={(actif) => regle({ autopitch: { ...son.autopitch, actif } })} />
