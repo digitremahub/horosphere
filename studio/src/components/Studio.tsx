@@ -5,10 +5,11 @@ import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
 import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Casque } from '@/audio/micro';
+import { FORCES, type Bilan } from '@/audio/mastering';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
 import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset, reglagesDe, type MonPreset } from '@/lib/presets';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer } from '@/lib/edition';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer, pisteLibre } from '@/lib/edition';
 import { uid, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
 import Pub from './Pub';
@@ -42,6 +43,8 @@ const sonDe = (t?: Son): Son => ({
 });
 const ONGLETS = [['instru', 'Instru'], ['voix', 'Voix'], ['mix', 'Mix'], ['paroles', 'Paroles'], ['projet', 'Projet']] as const;
 
+const lu = (v: number) => v.toFixed(1).replace('.', ',').replace('-', '−');
+
 export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const { projet, modifier, plan, dire, aller } = useApp();
   const [etat, setEtat] = useState<'arret' | 'prepare' | 'joue' | 'rec'>('arret');
@@ -52,6 +55,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [casque, setCasque] = useState<Casque>('filaire');
   const [retard, setRetard] = useState<number | null>(null);
   const [bilan, setBilan] = useState<string | null>(null);
+  const [cible, setCible] = useState<string | null>(null);
+  const [master, setMaster] = useState<{ cle: string; bilan: Bilan } | null>(null);
+  const [ecoute, setEcoute] = useState<'avant' | 'apres' | null>(null);
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
   const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie' | 'piste'>(projet.pistes.length ? 'voix' : 'instru');
@@ -130,6 +136,29 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'studio', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
     return n;
   };
+  const nomVoix = () => {
+    const pris = new Set(projetRef.current.pistes.map((t) => t.nom));
+    let n = 1;
+    while (pris.has(`Voix ${n}`)) n++;
+    return `Voix ${n}`;
+  };
+  const pisteVide = () => {
+    const t: Track = { id: uid(), nom: nomVoix(), type: 'voix', clips: [], volume: 1, pan: 0, muet: false, solo: false, ...prochaine };
+    editer([...projetRef.current.pistes, t]);
+    setChoisie(t.id);
+    setClipId(null);
+    setOnglet('piste');
+  };
+  /** Pose une voix dans la piste vide prévue, ou dans une nouvelle. */
+  const poserVoix = (t: Track, libre: Track | undefined) => {
+    const l = projetRef.current.pistes;
+    const fini = libre ? { ...libre, clips: t.clips, ...(t.nom ? { nom: t.nom } : {}) } : { ...t, nom: t.nom || nomVoix() };
+    editer(libre ? l.map((x) => (x.id === libre.id ? fini : x)) : [...l, fini]);
+    setChoisie(fini.id);
+    setClipId(fini.clips[0].id);
+    setOnglet('voix');
+    return fini;
+  };
   const maison = (t: Track) => t.type === 'instru' && BEATS.some((b) => b.nom === t.nom);
   const poserBeat = (beat: Beat) => essayer(`Préparation de « ${beat.nom} »`, async () => {
     const t = await ajouter(await rendreBeat(beat), { nom: beat.nom, type: 'instru' });
@@ -143,17 +172,20 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const b = await ctx.decodeAudioData(await f.arrayBuffer()).catch(() => { throw new Error('Ce fichier n’est pas lisible. Essaie un MP3, un WAV ou un M4A.'); });
     if (b.duration > 600) throw new Error('Le fichier dépasse 10 minutes.');
     const t = await ajouter(b, { nom: f.name.replace(/\.[^.]+$/, '').slice(0, 40), type, ...(type === 'voix' ? { ...prochaine, volume: 1 } : {}) });
-    editer(type === 'voix' ? [...projetRef.current.pistes, t] : [t, ...projetRef.current.pistes]);
+    if (type === 'voix') { poserVoix(t, pisteLibre(projetRef.current.pistes, choisie)); return dire('Voix ajoutée, avec le preset choisi.'); }
+    // La piste vide qu'on vient d'ouvrir laisse sa place au son importé.
+    const vierge = onglet === 'piste' && piste && !piste.clips.length ? piste.id : null;
+    editer([t, ...projetRef.current.pistes.filter((x) => x.id !== vierge)]);
     setChoisie(t.id);
     setClipId(t.clips[0].id);
-    setOnglet(type === 'voix' ? 'voix' : 'mix');
-    if (type === 'voix') dire('Voix ajoutée, avec le preset choisi.');
-    else dire('Instru ajoutée. Règle son tempo et sa tonalité pour que l’AutoPitch tombe juste.');
+    setOnglet('mix');
+    dire('Instru ajoutée. Règle son tempo et sa tonalité pour que l’AutoPitch tombe juste.');
   });
 
   const lire = async () => {
     if (etat === 'joue' || etat === 'prepare') { engine.arreter(); return setEtat('arret'); }
-    if (!projet.pistes.length) return dire('Choisis d’abord une instru.');
+    if (!duree) return dire('Choisis d’abord une instru, ou enregistre une voix.');
+    setEcoute(null);
     setEtat('prepare');
     try { if (await engine.jouer(projet, engine.position >= duree ? 0 : engine.position)) setEtat('joue'); }
     catch (e) { setEtat('arret'); dire(message(e)); }
@@ -164,6 +196,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     engine.arreter();
     depart.current = engine.position >= duree && duree > 0 ? 0 : engine.position;
     setEtat('prepare');
+    setEcoute(null);
+    setCible(pisteLibre(projet.pistes, choisie)?.id ?? null);
     try {
       await engine.enregistrer(projet, depart.current, casque, casque === 'bluetooth' && retard ? retard : undefined);
       setEtat('rec');
@@ -186,12 +220,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       if (!prise.etroit) dire('Casque Bluetooth détecté : règle son retard dans l’onglet Voix, sinon ta voix tombera à côté de l’instru.');
     }
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
-    const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, ...prochaine }, depart.current);
-    editer([...projetRef.current.pistes, t]);
-    setChoisie(t.id);
-    setClipId(t.clips[0].id);
-    setOnglet('voix');
-    await engine.buffers(t, projet);
+    const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
+    const fini = poserVoix(t, projetRef.current.pistes.find((x) => x.id === cible && !x.clips.length));
+    await engine.buffers(fini, projet);
   });
   const reglerRetard = () => essayer('Écoute des bips, ne bouge pas', async () => {
     setEtat('arret');
@@ -218,7 +249,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setClipId(id);
   };
   const doubler = () => { if (clip) { const id = uid(); editer(dupliquer(projet.pistes, clip.id, id)); setClipId(id); } };
-  const effacerClip = () => { if (clip) { editer(effacer(projet.pistes, clip.id)); setClipId(null); } };
+  const pisteNue = piste && !piste.clips.length;
+  const effacerClip = () => { if (clip) { editer(effacer(projet.pistes, clip.id)); setClipId(null); } else if (pisteNue) supprimer(piste); };
   const caler = (d: number) => {
     if (!piste) return;
     editer(clip ? deplacer(projet.pistes, clip.id, clip.debut + d) : projet.pistes.map((t) => (t.id === piste.id ? decalerPiste(t, d) : t)), `calage${clip?.id ?? piste.id}`);
@@ -232,6 +264,22 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       await sauverMedia({ id: uid(), blob, titre: projet.nom, cree: Date.now() });
       aller('partage');
     });
+  };
+  const auto = projet.mastering in FORCES;
+  const aJour = auto && master?.cle === engine.cleMaster(projet);
+  const masteriser = () => essayer('Mastering en cours', async () => {
+    engine.arreter(); setEtat('arret'); setEcoute(null);
+    const p = projetRef.current;
+    const { bilan: b } = await engine.masteriser(p);
+    setMaster({ cle: engine.cleMaster(p), bilan: b });
+  });
+  const comparer = async (v: 'avant' | 'apres') => {
+    if (etat === 'joue' && ecoute === v) { engine.arreter(); setEcoute(null); return setEtat('arret'); }
+    const pos = engine.position >= duree ? 0 : engine.position;
+    try {
+      const ok = v === 'avant' ? await engine.jouer(projet, pos) : await engine.jouer(projet, pos, 0, (await engine.masteriser(projet)).son, pos);
+      if (ok) { setEcoute(v); setEtat('joue'); }
+    } catch (e) { dire(message(e)); }
   };
   // Sans piste de voix choisie, on règle la dernière : ça s'entend toujours.
   const voix = piste?.type === 'voix' ? piste : projet.pistes.findLast((t) => t.type === 'voix');
@@ -263,7 +311,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   };
 
   const occupe = tache !== null;
-  const vide = !projet.pistes.length && !rec;
+  const vide = !duree && !rec;
 
   const propre = { ...PROPRE, ...son.propre };
   const mien = miens.find(memeSon);
@@ -276,10 +324,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
   return (
     <>
-      <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} aimant={aimant} zoomRef={zoomer}
+      <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
         onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
         onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
-      <button className="ajout" disabled={rec} aria-pressed={onglet === 'piste'} onClick={() => setOnglet('piste')}>
+      <button className="ajout" disabled={rec} aria-pressed={onglet === 'piste'} onClick={pisteVide}>
         <svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste
       </button>
       <div className="outils" role="toolbar" aria-label="Montage">
@@ -287,7 +335,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
         <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
         <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
         <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
-        <button disabled={rec || !clip} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
+        <button disabled={rec || (!clip && !pisteNue)} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
         <button aria-pressed={aimant} disabled={rec} onClick={() => setAimant(!aimant)}><svg viewBox="0 0 20 20" aria-hidden><path d="M4 3h4v7a2 2 0 0 0 4 0V3h4v7a6 6 0 0 1-12 0zM4 7h4M12 7h4" /></svg>Aimant</button>
         <button aria-label="Dézoomer" onClick={() => zoomer.current(1 / 1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5" /></svg>Zoom −</button>
         <button aria-label="Zoomer" onClick={() => zoomer.current(1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5M9 6.5v5" /></svg>Zoom +</button>
@@ -317,14 +365,14 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           <div className="panneau" role="tabpanel" key={onglet}>
             {onglet === 'piste' && (
               <>
-                <h3 style={{ marginBottom: 7 }}>Nouvelle piste</h3>
+                <h3 style={{ marginBottom: 7 }}>{pisteNue ? `« ${piste.nom} » est prête` : 'Nouvelle piste'}</h3>
                 <div className="pads deux">
-                  <button className="pad" disabled={occupe || etat === 'prepare'} onClick={enregistrer}>Enregistrer une voix</button>
+                  <button className="pad" disabled={occupe || etat === 'prepare'} onClick={enregistrer}>Enregistrer dessus</button>
                   <button className="pad" onClick={() => setOnglet('instru')}>Choisir une instru</button>
                   <label className="pad">Importer une voix<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'voix'); e.target.value = ''; }} /></label>
                   <label className="pad">Importer un son<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
                 </div>
-                <p className="petit" style={{ marginTop: 8 }}>Autant de pistes que tu veux. Chaque enregistrement crée la sienne, à partir du trait blanc : les autres jouent dans ton casque pendant que tu poses des doubles ou des ad-libs.</p>
+                <p className="petit" style={{ marginTop: 8 }}>La prise démarre au trait blanc, et les autres pistes jouent dans ton casque. Ajoute autant de pistes que tu veux. « Effacer » retire celle-ci.</p>
               </>
             )}
 
@@ -466,7 +514,25 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
             {onglet === 'sortie' && (
               <>
-                <h3 style={{ marginBottom: 7 }}>Mastering</h3>
+                <h3 style={{ marginBottom: 7 }}>Mastering auto</h3>
+                <div className="pads">
+                  {Object.entries(FORCES).map(([slug, f]) => {
+                    const verrou = !f.gratuit && !plan.tousPresets;
+                    return <button key={slug} className="pad" data-verrou={verrou} aria-pressed={projet.mastering === slug} onClick={() => (verrou ? dire(`Le mastering auto « ${f.nom} » est dans les forfaits Studio et Pro.`, true) : modifier((p) => ({ ...p, mastering: slug })))}>{f.nom}{verrou && <Cadenas />}</button>;
+                  })}
+                </div>
+                <p className="petit" style={{ margin: '6px 0 8px' }}>Analyse ton morceau, rééquilibre les fréquences, resserre le mix et règle le volume final.</p>
+                {auto && !aJour && <button className="bouton clair plein" disabled={occupe} onClick={masteriser}>{master ? 'Refaire le mastering' : 'Masteriser'}</button>}
+                {aJour && (
+                  <>
+                    <div className="pads deux">
+                      <button className="pad" disabled={occupe} aria-pressed={etat === 'joue' && ecoute === 'avant'} onClick={() => comparer('avant')}>Écouter avant</button>
+                      <button className="pad" disabled={occupe} aria-pressed={etat === 'joue' && ecoute === 'apres'} onClick={() => comparer('apres')}>Écouter après</button>
+                    </div>
+                    <p className="petit" style={{ marginTop: 6 }}>Volume : {lu(master.bilan.avant)} → <strong>{lu(master.bilan.apres)} LUFS</strong>. {master.bilan.eq.length ? `${master.bilan.eq.map((e) => `${e.nom} ${e.db > 0 ? '+' : '−'}${lu(Math.abs(e.db))}`).join(', ')} dB.` : 'Ton équilibre était déjà bon.'}</p>
+                  </>
+                )}
+                <h3 style={{ margin: '14px 0 7px' }}>Mastering simple</h3>
                 <div className="pads">
                   {MASTERINGS.map((m) => {
                     const verrou = !m.gratuit && !plan.tousPresets;

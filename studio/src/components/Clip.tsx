@@ -31,8 +31,8 @@ export default function Clip() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const el = useRef<HTMLVideoElement>(null);
   const lecture = useRef<{ t0: number; ctx: AudioContext; an: AnalyserNode; arret: () => void } | null>(null);
-  const vide = !projet.pistes.length;
   const total = finProjet(projet);
+  const vide = !total;
   const reste = Math.max(0, plan.clipsIA - moi.clipsUtilises);
   const fin = Math.min(duree, Math.max(1, total - debut));
 

@@ -39,11 +39,13 @@ type Geste =
   | { mode: 'rogne'; origine: Clip; clip: Clip; bord: 'gauche' | 'droite' };
 
 export default function Timeline(props: {
-  projet: Project; choisie: string | null; clipId: string | null; rec: boolean; aimant: boolean;
+  projet: Project; choisie: string | null; clipId: string | null; rec: boolean; cible: string | null; aimant: boolean;
   zoomRef: React.RefObject<(f: number) => void>; onChoisir: (piste: string | null, clip: string | null) => void;
   onPlacer: (pos: number) => void; onClip: (c: Clip) => void;
 }) {
-  const { projet, choisie, rec } = props;
+  const { projet, choisie, rec, cible } = props;
+  const cadre = useRef<HTMLDivElement>(null);
+  const enPlus = (rec && !cible) || !projet.pistes.length;
   const defile = useRef<HTMLDivElement>(null);
   const toile = useRef<HTMLCanvasElement>(null);
   const etat = useRef(props);
@@ -54,7 +56,7 @@ export default function Timeline(props: {
   const pps = Math.min(Math.max(ZOOM_MAX, large / total), (large / total) * zoom);
   const vue = useRef({ pps, total });
   const ancre = useRef<{ t: number; x: number } | null>(null);
-  const rangs = projet.pistes.length + (rec || !projet.pistes.length ? 1 : 0);
+  const rangs = projet.pistes.length + (enPlus ? 1 : 0);
   const haut = REGLE + rangs * RANG;
 
   // Garde le même instant sous les doigts quand l'échelle change.
@@ -79,6 +81,22 @@ export default function Timeline(props: {
     o.observe(defile.current!);
     return () => o.disconnect();
   }, []);
+
+  // Une piste ajoutée, choisie ou en cours de prise doit toujours se voir.
+  const rang = rec ? (cible ? projet.pistes.findIndex((t) => t.id === cible) : projet.pistes.length) : projet.pistes.findIndex((t) => t.id === choisie);
+  useEffect(() => {
+    const b = cadre.current!;
+    if (rang < 0) return;
+    const y = REGLE + rang * RANG;
+    if (y < b.scrollTop) b.scrollTop = rang ? y - 8 : 0;
+    else if (y + RANG > b.scrollTop + b.clientHeight) b.scrollTop = y + RANG - b.clientHeight + 8;
+  }, [rang, rangs]);
+  useEffect(() => {
+    const d = defile.current!, k = projet.pistes.flatMap((t) => t.clips).find((x) => x.id === props.clipId);
+    if (!k) return;
+    const a = k.debut * vue.current.pps - d.scrollLeft, b = a + k.duree * vue.current.pps;
+    if (b < 20 || a > d.clientWidth - 20) d.scrollLeft = Math.max(0, k.debut * vue.current.pps - 30);
+  }, [props.clipId]);
 
   useEffect(() => {
     const d = defile.current!, c = toile.current!, g = c.getContext('2d')!;
@@ -260,7 +278,16 @@ export default function Timeline(props: {
           }
         }
       });
-      const y = REGLE + p.pistes.length * RANG;
+      if (!enPrise) p.pistes.forEach((t, i) => {
+        if (t.clips.length) return;
+        const sy = REGLE + i * RANG;
+        g.strokeStyle = couleur(t, i); g.globalAlpha = 0.6; g.setLineDash([5, 4]); g.lineWidth = 1;
+        g.beginPath(); g.roundRect(3, sy + 3, W - 8, RANG - 6, 5); g.stroke();
+        g.setLineDash([]); g.globalAlpha = 1;
+        g.fillStyle = '#d8b3ae'; g.fillText('Vide, prête à enregistrer', 14, sy + 24);
+      });
+      const ici = p.pistes.findIndex((t) => t.id === etat.current.cible);
+      const y = REGLE + (ici < 0 ? p.pistes.length : ici) * RANG;
       if (enPrise) {
         g.fillStyle = '#ff4b33';
         for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (RANG - 12)); g.fillRect(t * k - sl, y + (RANG - h) / 2, 2, h); }
@@ -297,14 +324,14 @@ export default function Timeline(props: {
   useEffect(() => { redessiner.current(); }, [projet, choisie, large, haut]);
 
   return (
-    <div className="tl">
+    <div className="tl" ref={cadre}>
       <div className="tl-noms">
         {projet.pistes.map((t, i) => (
           <button key={t.id} className="piste-nom" style={{ '--c': couleur(t, i) } as React.CSSProperties} data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
             <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small></span>
           </button>
         ))}
-        {(rec || !projet.pistes.length) && <div className="piste-nom" style={{ '--c': rec ? '#ff4b33' : '#50232e' } as React.CSSProperties}><i /><span>{rec ? 'Prise' : 'Piste 1'}</span></div>}
+        {enPlus && <div className="piste-nom" style={{ '--c': rec ? '#ff4b33' : '#50232e' } as React.CSSProperties}><i /><span>{rec ? 'Prise' : 'Piste 1'}</span></div>}
       </div>
       <div className="tl-defile" ref={defile}>
         <canvas ref={toile} style={{ width: large, height: haut }} role="img" aria-label="Morceaux sur la timeline. Appui long pour déplacer." />

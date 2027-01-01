@@ -2,6 +2,7 @@ import { getMastering, getPreset, regler } from '../lib/presets.ts';
 import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
+import { FORCES, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
 import { bandeEtroite, meilleurCanal } from './prise.ts';
@@ -151,8 +152,9 @@ export class Engine {
     return t.muet || (solo && !t.solo) ? 0 : t.volume;
   }
 
-  private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number) {
-    const master = chaineMaster(ctx, getMastering(p.mastering));
+  private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number, nu = false) {
+    const plat = nu ? ctx.createGain() : null;
+    const master = plat ? { entree: plat as AudioNode, sortie: plat as AudioNode } : chaineMaster(ctx, getMastering(p.mastering));
     const sources: AudioScheduledSourceNode[] = [];
     const gains = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
     p.pistes.forEach((t, i) => {
@@ -195,7 +197,7 @@ export class Engine {
     return Math.max(this.p0, this.p0 + this.ctx.currentTime - this.t0);
   }
 
-  async jouer(p: Project, de: number, decompte = 0, fond?: AudioBuffer | null): Promise<boolean> {
+  async jouer(p: Project, de: number, decompte = 0, fond?: AudioBuffer | null, dansFond = 0): Promise<boolean> {
     const moi = ++this.lecture;
     const ctx = await this.contexte();
     const bufs = fond === undefined ? await Promise.all(p.pistes.map((t) => this.buffers(t, p))) : [];
@@ -215,7 +217,7 @@ export class Engine {
       const s = ctx.createBufferSource();
       s.buffer = fond;
       s.connect(this.analyser!);
-      s.start(this.t0);
+      s.start(this.t0, dansFond);
       this.master = s;
       this.gains = new Map();
       this.sources = [s];
@@ -373,17 +375,44 @@ export class Engine {
     return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr), micro: r.micro };
   }
 
-  private async rendre(p: Project, de: number): Promise<AudioBuffer> {
+  private async rendre(p: Project, de: number, nu = false): Promise<AudioBuffer> {
     const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
     const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
     const ctx = new OfflineAudioContext(2, Math.ceil((finProjet(p) - de + queue) * 44100), 44100);
-    const { master } = this.monter(ctx, p, bufs, 0, de);
+    const { master } = this.monter(ctx, p, bufs, 0, de, nu);
     master.sortie.connect(ctx.destination);
     return ctx.startRendering();
   }
 
+  private dernier?: { cle: string; son: AudioBuffer; bilan: Bilan };
+  /** Tout ce qui change le son du morceau : sert à savoir si un master est encore à jour. */
+  cleMaster(p: Project) { return JSON.stringify([p.mastering, p.bpm, p.tonique, p.gamme, p.pistes.map(({ nom: _, ...t }) => t)]); }
+
+  /** Mastering automatique. Gardé en mémoire tant que le morceau ne change pas. */
+  async masteriser(p: Project): Promise<{ son: AudioBuffer; bilan: Bilan }> {
+    const cle = this.cleMaster(p);
+    if (this.dernier?.cle === cle) return this.dernier;
+    const b = await this.rendre(p, 0, true);
+    const w = new Worker(new URL('./master.worker.ts', import.meta.url), { type: 'module' });
+    try {
+      const g = b.getChannelData(0), d = b.getChannelData(1);
+      const r = await new Promise<{ g: Float32Array<ArrayBuffer>; d: Float32Array<ArrayBuffer>; bilan: Bilan }>((res, rej) => {
+        const rate = (txt: string) => rej(new Error(/silence/.test(txt) ? 'Le morceau est silencieux : vérifie les volumes et les pistes muettes.' : 'Le mastering a échoué. Réessaie.'));
+        w.onmessage = (e) => (e.data.erreur ? rate(e.data.erreur) : res(e.data));
+        w.onerror = (e) => rate(e.message ?? '');
+        w.postMessage({ g, d, sr: b.sampleRate, cible: FORCES[p.mastering].lufs });
+      });
+      const son = new AudioBuffer({ length: r.g.length, numberOfChannels: 2, sampleRate: b.sampleRate });
+      son.copyToChannel(r.g, 0);
+      son.copyToChannel(r.d, 1);
+      this.dernier = { cle, son, bilan: r.bilan };
+      return this.dernier;
+    } finally { w.terminate(); }
+  }
+
   async mixer(p: Project): Promise<AudioBuffer> {
-    if (!p.pistes.length) throw new Error('Ajoute une instru ou une prise avant de mixer.');
+    if (!finProjet(p)) throw new Error('Ajoute une instru ou une prise avant de mixer.');
+    if (FORCES[p.mastering]) return (await this.masteriser(p)).son;
     const b = await this.rendre(p, 0);
     let pic = 0;
     for (let c = 0; c < 2; c++) for (const v of b.getChannelData(c)) pic = Math.max(pic, Math.abs(v));

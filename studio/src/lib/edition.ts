@@ -45,9 +45,15 @@ export const remplacer = (pistes: Track[], clip: Clip) => surClip(pistes, clip.i
 export const dupliquer = (pistes: Track[], id: string, nouvelId: string) =>
   surClip(pistes, id, (c) => [c, { ...c, id: nouvelId, debut: c.debut + c.duree }]);
 
-/** Efface un morceau ; une piste vidée disparaît. */
+/** Efface un morceau ; une piste vidée disparaît, celles déjà vides restent. */
 export const effacer = (pistes: Track[], id: string) =>
-  surClip(pistes, id, () => []).filter((t) => t.clips.length);
+  surClip(pistes, id, () => []).filter((t) => t.clips.length || pistes.includes(t));
+
+/** Piste vide qui recevra la prochaine prise : celle choisie, sinon la première. */
+export const pisteLibre = (pistes: Track[], choisie: string | null) => {
+  const libres = pistes.filter((t) => t.type === 'voix' && !t.clips.length);
+  return libres.find((t) => t.id === choisie) ?? libres[0];
+};
 
 /** Décale toute une piste en gardant l'écart entre ses morceaux. */
 export function decalerPiste(t: Track, d: number): Track {

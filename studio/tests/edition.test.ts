@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, rogner } from '../src/lib/edition.ts';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, pisteLibre, rogner } from '../src/lib/edition.ts';
 import type { Track } from '../src/lib/project.ts';
 
 const piste = () => [{ id: 't', clips: [{ id: 'a', audioId: 's', debut: 2, de: 1, duree: 6 }] }] as unknown as Track[];
@@ -30,3 +30,10 @@ test('déplacer, dupliquer, effacer, décaler', () => {
   assert.deepEqual(decalerPiste(d[0], -5).clips.map((c) => c.debut), [0, 6]);
 });
 test('aimant à la double croche', () => assert.equal(aimanter(0.49, 120), 0.5));
+test('les pistes vides restent et reçoivent la prise', () => {
+  const vide = { id: 'v', type: 'voix', clips: [] } as unknown as Track, l = [...piste(), vide, { ...vide, id: 'w' }];
+  assert.deepEqual(effacer(l, 'a').map((t) => t.id), ['v', 'w']);
+  assert.equal(pisteLibre(l, 'w')?.id, 'w');
+  assert.equal(pisteLibre(l, 't')?.id, 'v');
+  assert.equal(pisteLibre(piste(), 't'), undefined);
+});
