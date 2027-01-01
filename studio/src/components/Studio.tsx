@@ -4,13 +4,15 @@ import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
 import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
+import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
 import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset } from '@/lib/presets';
 import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer } from '@/lib/edition';
 import { uid, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
 import Pub from './Pub';
-import Timeline from './Timeline';
+import Timeline, { couleur } from './Timeline';
+import { remplir } from './ctx';
 
 // Gardé hors du composant : l'historique survit à un passage par un autre onglet.
 type Historique = { avant: Track[][]; apres: Track[][]; cle: string; quand: number };
@@ -20,11 +22,17 @@ function Reglage({ nom, v, min, max, pas, affiche, onChange }: { nom: string; v:
   return (
     <label className="reglage">
       {nom}
-      <input type="range" min={min} max={max} step={pas} value={v} onChange={(e) => onChange(+e.target.value)} />
+      <input type="range" min={min} max={max} step={pas} value={v} style={remplir(v, min, max)} onChange={(e) => onChange(+e.target.value)} />
       <output>{affiche}</output>
     </label>
   );
 }
+function Bascule({ nom, on, onChange }: { nom: string; on: boolean; onChange: (v: boolean) => void }) {
+  return <div className="rangee entre"><h3>{nom}</h3><button className="bascule" role="switch" aria-checked={on} aria-label={nom} onClick={() => onChange(!on)} /></div>;
+}
+const Cadenas = () => <svg viewBox="0 0 12 12" aria-label="Forfait Studio"><path d="M2.5 5.5h7v5h-7zM4 5.5V3.8a2 2 0 0 1 4 0v1.7" /></svg>;
+const pct = (v: number) => `${Math.round(v * 100)} %`;
+const ONGLETS = [['instru', 'Instru'], ['voix', 'Voix'], ['mix', 'Mix'], ['paroles', 'Paroles'], ['projet', 'Projet']] as const;
 
 export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const { projet, modifier, plan, dire, aller } = useApp();
@@ -33,6 +41,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [presetVoix, setPresetVoix] = useState('trap');
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
+  const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie'>(projet.pistes.length ? 'voix' : 'instru');
+  const zoomer = useRef<(f: number) => void>(() => {});
   const duree = finProjet(projet);
   const [tache, setTache] = useState<string | null>(null);
   const [decalage, setDecalage] = useState(0);
@@ -49,7 +59,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   useEffect(() => { engine.reglerNiveaux(projet); }, [projet]);
 
   // Changer le son pendant la lecture la relance au même endroit.
-  const son = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch])]);
+  const son = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch, t.propre])]);
   const sonAvant = useRef(son);
   useEffect(() => {
     if (sonAvant.current === son) return;
@@ -113,10 +123,13 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'trap', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
     return n;
   };
-  const poserBeat = (beat: Beat) => place() && essayer(`Préparation de « ${beat.nom} »`, async () => {
+  const maison = (t: Track) => t.type === 'instru' && BEATS.some((b) => b.nom === t.nom);
+  const poserBeat = (beat: Beat) => (projet.pistes.some(maison) || place()) && essayer(`Préparation de « ${beat.nom} »`, async () => {
     const t = await ajouter(await rendreBeat(beat), { nom: beat.nom, type: 'instru' });
     modifier((p) => ({ ...p, bpm: beat.bpm, tonique: beat.tonique, gamme: beat.gamme }));
-    editer([t, ...projetRef.current.pistes]);
+    // Essayer une autre instru maison remplace la précédente.
+    editer([t, ...projetRef.current.pistes.filter((x) => !maison(x))]);
+    if (!projetRef.current.pistes.some((x) => x.type === 'voix')) setOnglet('voix');
   });
   const importer = (f?: File) => f && place() && essayer('Import du fichier', async () => {
     const ctx = await engine.contexte();
@@ -153,11 +166,15 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!prise) return dire('Prise trop courte, rien n’a été gardé.');
     const b = new AudioBuffer({ length: prise.canaux[0].length, sampleRate: prise.sampleRate });
     b.copyToChannel(prise.canaux[0] as Float32Array<ArrayBuffer>, 0);
+    const pic = prise.canaux[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    if (pic > 0.985) dire('Ta voix sature le micro. Recule un peu et refais la prise, le nettoyage ne peut pas le réparer.');
+    else if (pic < 0.03) dire('La prise est très faible. Rapproche-toi du micro, à une main de distance.');
     const pr = getPreset(presetVoix);
     const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, preset: pr.slug, autopitch: { ...pr.pitch } }, depart.current);
     editer([...projetRef.current.pistes, t]);
     setChoisie(t.id);
     setClipId(t.clips[0].id);
+    setOnglet('voix');
     await engine.buffers(t, projet);
   });
   const supprimer = (t: Track) => {
@@ -208,160 +225,177 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const occupe = tache !== null;
   const vide = !projet.pistes.length && !rec;
 
+  const voix = piste?.type === 'voix' ? piste : null;
+  const propre = voix?.propre ?? PROPRE;
+  const info = tache ? `${tache}…`
+    : rec ? 'Quatre temps de décompte, puis c’est à toi.'
+    : clip ? 'Appui long pour déplacer. Tire les bords pour rogner.'
+    : vide ? 'Choisis une instru, mets ton casque, pose ta voix.'
+    : 'Casque filaire conseillé : en Bluetooth, la voix se décale.';
+
   return (
     <>
-      <section className="lcd" aria-label="Pistes">
-        <div className="lcd-haut">
-          <span className="lcd-temps" ref={horloge}>0:00.0</span>
-          <span>{projet.bpm} BPM</span>
-          <span>{projet.gamme === 'chromatique' ? 'Chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</span>
-        </div>
-        <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} aimant={aimant} setAimant={setAimant}
-          onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
-          onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
-      </section>
-      {!vide && (
-        <div className="outils" role="toolbar" aria-label="Montage">
-          <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
-          <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
-          <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
-          <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
-          <button disabled={rec || !clip} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
-        </div>
-      )}
+      <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} aimant={aimant} zoomRef={zoomer}
+        onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
+        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
+      <div className="outils" role="toolbar" aria-label="Montage">
+        <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
+        <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
+        <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
+        <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
+        <button disabled={rec || !clip} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
+        <button aria-pressed={aimant} disabled={rec} onClick={() => setAimant(!aimant)}><svg viewBox="0 0 20 20" aria-hidden><path d="M4 3h4v7a2 2 0 0 0 4 0V3h4v7a6 6 0 0 1-12 0zM4 7h4M12 7h4" /></svg>Aimant</button>
+        <button aria-label="Dézoomer" onClick={() => zoomer.current(1 / 1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5" /></svg>Zoom −</button>
+        <button aria-label="Zoomer" onClick={() => zoomer.current(1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5M9 6.5v5" /></svg>Zoom +</button>
+      </div>
 
       <div className="transport">
-        <button className="touche" disabled={rec} onClick={() => { engine.arreter(); engine.placer(0); setEtat('arret'); }}>
-          <svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h3v14H3zM17 3v14L7 10z" /></svg>Début
-        </button>
-        <button className="touche" data-on={etat === 'joue'} disabled={rec || occupe} onClick={lire}>
-          <svg viewBox="0 0 20 20" aria-hidden>{etat === 'joue' ? <path d="M4 4h12v12H4z" /> : <path d="M4 2v16l14-8z" />}</svg>{etat === 'joue' ? 'Stop' : 'Lire'}
-        </button>
-        <button className="touche rec" data-on={rec} disabled={occupe || etat === 'prepare'} onClick={enregistrer}>
-          <svg viewBox="0 0 20 20" aria-hidden>{rec ? <path d="M4 4h12v12H4z" /> : <circle cx="10" cy="10" r="7" />}</svg>{rec ? 'Terminer' : 'Rec'}
-        </button>
-      </div>
-      <p className="petit" role="status">
-        {tache ? `${tache}…` : rec ? 'Quatre temps de décompte, puis c’est à toi.' : 'Mets un casque filaire : sans casque, l’instru repasse dans le micro. En Bluetooth, la voix se décale.'}
-      </p>
-
-      {vide && (
-        <section className="bloc">
-          <div className="tete-bloc"><h2>Choisis ton instru</h2></div>
-          <div className="pads deux">
-            {BEATS.map((b) => <button key={b.slug} className="pad" disabled={occupe} onClick={() => poserBeat(b)}>{b.nom}<small>{b.style}, {b.bpm} BPM</small></button>)}
-          </div>
-          <label className="bouton clair plein" style={{ marginTop: 10, cursor: 'pointer' }}>
-            Importer la mienne
-            <input type="file" accept="audio/*" hidden onChange={(e) => importer(e.target.files?.[0])} />
-          </label>
-        </section>
-      )}
-
-      {!vide && !rec && (piste?.type !== 'instru') && (
-        <section className="bloc">
-          <div className="tete-bloc"><h2>Presets de voix</h2><span className="petit">{piste ? piste.nom : 'prochaine prise'}</span></div>
-          <div className="puces">
-            {GENRES.map((g) => <button key={g.slug} className="puce" disabled={!g.disponible} aria-pressed={g.disponible}>{g.nom}{!g.disponible && ', bientôt'}</button>)}
-          </div>
-          <div className="pads bas">
-            {PRESETS.map((p) => {
-              const verrou = !p.gratuit && !plan.tousPresets;
-              return <button key={p.slug} className="pad" data-verrou={verrou} aria-pressed={presetActif === p.slug} onClick={() => appliquerPreset(p.slug)}>{p.nom}{verrou && <small>Studio</small>}</button>;
-            })}
-          </div>
-          <p className="petit" style={{ marginTop: 8 }}>{getPreset(presetActif).description}.</p>
-        </section>
-      )}
-
-      {piste && !rec && (
-        <section className="bloc">
-          <div className="tete-bloc">
-            <h2>{piste.nom}</h2>
-            <span className="rangee">
-              <button className="ms" aria-pressed={piste.muet} onClick={() => majPiste(piste.id, { muet: !piste.muet })}>Muet</button>
-              <button className="ms" aria-pressed={piste.solo} onClick={() => majPiste(piste.id, { solo: !piste.solo })}>Solo</button>
-            </span>
-          </div>
-          <Reglage nom="Volume" v={piste.volume} min={0} max={1.5} pas={0.01} affiche={`${Math.round(piste.volume * 100)} %`} onChange={(volume) => majPiste(piste.id, { volume })} />
-          <Reglage nom="Balance" v={piste.pan} min={-1} max={1} pas={0.05} affiche={Math.abs(piste.pan) < 0.03 ? 'centre' : `${Math.round(Math.abs(piste.pan) * 100)} ${piste.pan < 0 ? 'G' : 'D'}`} onChange={(pan) => majPiste(piste.id, { pan })} />
-          {piste.type === 'voix' && (
-            <>
-              <Reglage nom="Ambiance" v={piste.effets} min={0} max={1.5} pas={0.05} affiche={`${Math.round(piste.effets * 100)} %`} onChange={(effets) => majPiste(piste.id, { effets })} />
-              <div className="rangee entre" style={{ marginTop: 12 }}>
-                <h3>AutoPitch</h3>
-                <button className="puce" aria-pressed={piste.autopitch.actif} onClick={() => majPiste(piste.id, { autopitch: { ...piste.autopitch, actif: !piste.autopitch.actif } })}>{piste.autopitch.actif ? 'Activé' : 'Désactivé'}</button>
-              </div>
-              {piste.autopitch.actif && (
-                <>
-                  <Reglage nom="Force" v={piste.autopitch.force} min={0} max={1} pas={0.05} affiche={`${Math.round(piste.autopitch.force * 100)} %`} onChange={(force) => majPiste(piste.id, { autopitch: { ...piste.autopitch, force } })} />
-                  <Reglage nom="Souplesse" v={piste.autopitch.vitesse} min={0} max={150} pas={5} affiche={piste.autopitch.vitesse ? `${piste.autopitch.vitesse} ms` : 'robot'} onChange={(vitesse) => majPiste(piste.id, { autopitch: { ...piste.autopitch, vitesse } })} />
-                </>
-              )}
-            </>
-          )}
-          <h3 style={{ margin: '14px 0 8px' }}>{clip && piste.clips.length > 1 ? 'Caler ce morceau' : 'Caler la piste'}</h3>
-          <div className="pas">
-            {([[-60 / projet.bpm, '− 1 temps'], [-0.01, '− 10 ms'], [0.01, '+ 10 ms'], [60 / projet.bpm, '+ 1 temps']] as const).map(([d, n]) => (
-              <button key={n} onClick={() => caler(d)}>{n}</button>
-            ))}
-          </div>
-          <div className="rangee" style={{ gap: 20, marginTop: 6 }}>
-            <button className="lien" onClick={() => { const n = prompt('Nom de la piste', piste.nom)?.trim(); if (n) majPiste(piste.id, { nom: n.slice(0, 40) }); }}>Renommer</button>
-            <button className="lien" onClick={() => supprimer(piste)}>Supprimer</button>
-          </div>
-        </section>
-      )}
-
-      {!vide && !rec && (
-        <section className="bloc">
-          <div className="tete-bloc"><h2>Mastering</h2></div>
-          <div className="pads bas">
-            {MASTERINGS.map((m) => {
-              const verrou = !m.gratuit && !plan.tousPresets;
-              return <button key={m.slug} className="pad" data-verrou={verrou} aria-pressed={projet.mastering === m.slug} onClick={() => (verrou ? dire(`Le mastering « ${m.nom} » est dans les forfaits Studio et Pro.`, true) : modifier((p) => ({ ...p, mastering: m.slug })))}>{m.nom}{verrou && <small>Studio</small>}</button>;
-            })}
-          </div>
-          <div className="deux-champs" style={{ marginTop: 16 }}>
-            <button className="bouton" disabled={occupe} onClick={() => exporter('mp3')}>Sortir en MP3</button>
-            <button className="bouton clair" disabled={occupe} onClick={() => exporter('wav')}>Sortir en WAV</button>
-          </div>
-          <button className="bouton clair plein" style={{ marginTop: 8 }} onClick={() => aller('clip')}>Faire le clip sans visage</button>
-        </section>
-      )}
-      {!rec && <Pub />}
-      {rec && projet.paroles.trim() && <section className="bloc"><h2 style={{ marginBottom: 10 }}>Paroles</h2><p className="souffleur">{projet.paroles}</p></section>}
-
-      <details hidden={rec}>
-        <summary>Paroles</summary>
-        <label className="champ">Une phrase par ligne. Elles peuvent s’afficher dans le clip.
-          <textarea rows={8} value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />
-        </label>
-      </details>
-      <details hidden={rec}>
-        <summary>Projet, tempo et tonalité</summary>
-        <div className="deux-champs">
-          <label className="champ">Titre<input value={projet.nom} maxLength={60} onChange={(e) => modifier((p) => ({ ...p, nom: e.target.value }))} /></label>
-          <label className="champ">Artiste<input value={projet.artiste} maxLength={60} onChange={(e) => modifier((p) => ({ ...p, artiste: e.target.value }))} /></label>
-          <label className="champ">Tempo (BPM)<input type="number" inputMode="numeric" min={50} max={220} key={projet.bpm} defaultValue={projet.bpm} onBlur={(e) => { const bpm = Math.max(50, Math.min(220, +e.target.value || 140)); e.target.value = String(bpm); modifier((p) => ({ ...p, bpm })); }} /></label>
-          <label className="champ">Tonalité
-            <select value={projet.tonique} onChange={(e) => modifier((p) => ({ ...p, tonique: +e.target.value }))}>{NOTES.map((n, i) => <option key={n} value={i}>{n}</option>)}</select>
-          </label>
+        <div>
+          <span className="temps" ref={horloge}>0:00.0</span>
+          <button className="tempo" disabled={rec} onClick={() => setOnglet('projet')}>{projet.bpm} BPM, {projet.gamme === 'chromatique' ? 'chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</button>
         </div>
-        <label className="champ">Gamme
-          <select value={projet.gamme} onChange={(e) => modifier((p) => ({ ...p, gamme: e.target.value as Gamme }))}>
-            <option value="mineure">Mineure (la plus courante en rap)</option><option value="majeure">Majeure</option><option value="chromatique">Chromatique (toutes les notes)</option>
-          </select>
-        </label>
-        <Reglage nom="Latence micro" v={decalage} min={-50} max={300} pas={5} affiche={`${decalage} ms`} onChange={(v) => { setDecalage(v); localStorage.setItem('cabine.decalage', String(v)); }} />
-        <p className="petit">Si tes prises tombent toujours en retard sur l’instru, monte ce réglage.</p>
-        {!vide && (
-          <>
-            <label className="lien" style={{ display: 'inline-flex', alignItems: 'center', cursor: 'pointer', marginRight: 20 }}>Importer une autre piste<input type="file" accept="audio/*" hidden onChange={(e) => importer(e.target.files?.[0])} /></label>
-            <button className="lien" onClick={async () => { if (confirm(`Supprimer le projet « ${projet.nom} » et toutes ses prises ?`)) { engine.arreter(); await supprimerProjet(projet); retirer(projet.id); } }}>Supprimer le projet</button>
-          </>
-        )}
-      </details>
+        <div className="touches">
+          <button className="rond" aria-label="Revenir au début" disabled={rec} onClick={() => { engine.arreter(); engine.placer(0); setEtat('arret'); }}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h3v14H3zM17 3v14L7 10z" /></svg></button>
+          <button className="rond rec" data-on={rec} aria-label={rec ? 'Terminer la prise' : 'Enregistrer'} disabled={occupe || etat === 'prepare'} onClick={enregistrer}><i /></button>
+          <button className="rond lire" aria-label={etat === 'joue' ? 'Arrêter' : 'Lire'} disabled={rec || occupe} onClick={lire}><svg viewBox="0 0 20 20" aria-hidden>{etat === 'joue' ? <path d="M4 4h12v12H4z" /> : <path d="M5 2v16l13-8z" />}</svg></button>
+        </div>
+        <button className="sortir" disabled={vide || rec} onClick={() => setOnglet('sortie')}>Exporter</button>
+      </div>
+      <p className="statut" role="status">{info}</p>
+
+      {rec ? (
+        <div className="panneau"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans l’onglet Paroles : elles s’affichent ici pendant la prise.</span>}</p></div>
+      ) : (
+        <>
+          <div className="onglets" role="tablist">
+            {ONGLETS.map(([k, n]) => <button key={k} role="tab" aria-selected={onglet === k} onClick={() => setOnglet(k)}>{n}</button>)}
+          </div>
+          <div className="panneau" role="tabpanel" key={onglet}>
+            {onglet === 'instru' && (
+              <>
+                <div className="pads deux">
+                  {BEATS.map((b) => <button key={b.slug} className="pad" disabled={occupe} aria-pressed={projet.pistes.some((t) => maison(t) && t.nom === b.nom)} onClick={() => poserBeat(b)}>{b.nom}<small>{b.style} {b.bpm}</small></button>)}
+                </div>
+                <label className="bouton clair plein" style={{ marginTop: 8 }}>Importer un son<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0]); e.target.value = ''; }} /></label>
+              </>
+            )}
+
+            {onglet === 'voix' && (
+              <>
+                <section className="groupe">
+                  <div className="rangee entre">
+                    <h3>{voix ? voix.nom : 'Prochaine prise'}</h3>
+                    <select className="mini" aria-label="Style de musique" defaultValue="rap">{GENRES.map((g) => <option key={g.slug} value={g.slug} disabled={!g.disponible}>{g.nom}{g.disponible ? '' : ' (bientôt)'}</option>)}</select>
+                  </div>
+                  <div className="pads">
+                    {PRESETS.map((p) => {
+                      const verrou = !p.gratuit && !plan.tousPresets;
+                      return <button key={p.slug} className="pad" data-verrou={verrou} aria-pressed={presetActif === p.slug} onClick={() => appliquerPreset(p.slug)}>{p.nom}{verrou && <Cadenas />}</button>;
+                    })}
+                  </div>
+                  <p className="petit" style={{ marginTop: 6 }}>{getPreset(presetActif).description}.</p>
+                  {voix && <Reglage nom="Ambiance" v={voix.effets} min={0} max={1.5} pas={0.05} affiche={pct(voix.effets)} onChange={(effets) => majPiste(voix.id, { effets })} />}
+                </section>
+                {voix ? (
+                  <>
+                    <section className="groupe">
+                      <Bascule nom="Nettoyage de la voix" on={propre.actif} onChange={(actif) => majPiste(voix.id, { propre: { ...propre, actif } })} />
+                      {propre.actif && (
+                        <>
+                          <Reglage nom="Anti-bruit" v={propre.bruit} min={0} max={1} pas={0.05} affiche={pct(propre.bruit)} onChange={(bruit) => majPiste(voix.id, { propre: { ...propre, bruit } })} />
+                          <Reglage nom="Anti « s »" v={propre.sifflantes} min={0} max={1} pas={0.05} affiche={pct(propre.sifflantes)} onChange={(sifflantes) => majPiste(voix.id, { propre: { ...propre, sifflantes } })} />
+                          <label className="reglage">Volume<span className="petit">Égalise les phrases faibles et fortes</span><button className="bascule" role="switch" aria-checked={propre.niveau} aria-label="Volume régulier" onClick={() => majPiste(voix.id, { propre: { ...propre, niveau: !propre.niveau } })} /></label>
+                        </>
+                      )}
+                    </section>
+                    <section className="groupe">
+                      <Bascule nom="AutoPitch" on={voix.autopitch.actif} onChange={(actif) => majPiste(voix.id, { autopitch: { ...voix.autopitch, actif } })} />
+                      {voix.autopitch.actif && (
+                        <>
+                          <Reglage nom="Force" v={voix.autopitch.force} min={0} max={1} pas={0.05} affiche={pct(voix.autopitch.force)} onChange={(force) => majPiste(voix.id, { autopitch: { ...voix.autopitch, force } })} />
+                          <Reglage nom="Souplesse" v={voix.autopitch.vitesse} min={0} max={150} pas={5} affiche={voix.autopitch.vitesse ? `${voix.autopitch.vitesse} ms` : 'robot'} onChange={(vitesse) => majPiste(voix.id, { autopitch: { ...voix.autopitch, vitesse } })} />
+                        </>
+                      )}
+                    </section>
+                  </>
+                ) : projet.pistes.some((t) => t.type === 'voix') && <p className="petit" style={{ marginTop: 8 }}>Touche une piste de voix pour régler le nettoyage et l’AutoPitch.</p>}
+              </>
+            )}
+
+            {onglet === 'mix' && (
+              <>
+                {vide && <p className="petit">Tes pistes apparaîtront ici avec leur volume.</p>}
+                {projet.pistes.map((t, i) => (
+                  <div key={t.id} className="tranche" style={{ '--c': couleur(t, i) } as React.CSSProperties}>
+                    <i />
+                    <button onClick={() => { setChoisie(t.id); setClipId(null); }}>{t.nom}</button>
+                    <input type="range" aria-label={`Volume de ${t.nom}`} min={0} max={1.5} step={0.01} value={t.volume} style={remplir(t.volume, 0, 1.5)} onChange={(e) => majPiste(t.id, { volume: +e.target.value })} />
+                    <button className="ms" aria-label={`Muet, ${t.nom}`} aria-pressed={t.muet} onClick={() => majPiste(t.id, { muet: !t.muet })}>M</button>
+                    <button className="ms" aria-label={`Solo, ${t.nom}`} aria-pressed={t.solo} onClick={() => majPiste(t.id, { solo: !t.solo })}>S</button>
+                  </div>
+                ))}
+                {piste && (
+                  <section className="groupe">
+                    <div className="rangee entre">
+                      <h3>{piste.nom}</h3>
+                      <span className="rangee">
+                        <button className="mini" onClick={() => { const n = prompt('Nom de la piste', piste.nom)?.trim(); if (n) majPiste(piste.id, { nom: n.slice(0, 40) }); }}>Renommer</button>
+                        <button className="mini" onClick={() => supprimer(piste)}>Supprimer</button>
+                      </span>
+                    </div>
+                    <Reglage nom="Balance" v={piste.pan} min={-1} max={1} pas={0.05} affiche={Math.abs(piste.pan) < 0.03 ? 'centre' : `${Math.round(Math.abs(piste.pan) * 100)} ${piste.pan < 0 ? 'G' : 'D'}`} onChange={(pan) => majPiste(piste.id, { pan })} />
+                    <p className="petit" style={{ margin: '6px 0 5px' }}>{clip && piste.clips.length > 1 ? 'Caler ce morceau' : 'Caler la piste'}</p>
+                    <div className="pas">
+                      {([[-60 / projet.bpm, '− 1 temps'], [-0.01, '− 10 ms'], [0.01, '+ 10 ms'], [60 / projet.bpm, '+ 1 temps']] as const).map(([d, n]) => <button key={n} onClick={() => caler(d)}>{n}</button>)}
+                    </div>
+                  </section>
+                )}
+              </>
+            )}
+
+            {onglet === 'paroles' && (
+              <label className="champ" style={{ marginTop: 0 }}>Une phrase par ligne. Elles s’affichent pendant la prise et dans le clip.
+                <textarea rows={9} value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />
+              </label>
+            )}
+
+            {onglet === 'projet' && (
+              <>
+                <div className="deux-champs">
+                  <label className="champ" style={{ marginTop: 0 }}>Titre<input value={projet.nom} maxLength={60} onChange={(e) => modifier((p) => ({ ...p, nom: e.target.value }))} /></label>
+                  <label className="champ" style={{ marginTop: 0 }}>Artiste<input value={projet.artiste} maxLength={60} onChange={(e) => modifier((p) => ({ ...p, artiste: e.target.value }))} /></label>
+                </div>
+                <div className="deux-champs" style={{ gridTemplateColumns: '1fr 1fr 1.6fr' }}>
+                  <label className="champ">BPM<input type="number" inputMode="numeric" min={50} max={220} key={projet.bpm} defaultValue={projet.bpm} onBlur={(e) => { const bpm = Math.max(50, Math.min(220, +e.target.value || 140)); e.target.value = String(bpm); modifier((p) => ({ ...p, bpm })); }} /></label>
+                  <label className="champ">Tonalité<select value={projet.tonique} onChange={(e) => modifier((p) => ({ ...p, tonique: +e.target.value }))}>{NOTES.map((n, i) => <option key={n} value={i}>{n}</option>)}</select></label>
+                  <label className="champ">Gamme<select value={projet.gamme} onChange={(e) => modifier((p) => ({ ...p, gamme: e.target.value as Gamme }))}><option value="mineure">Mineure</option><option value="majeure">Majeure</option><option value="chromatique">Chromatique</option></select></label>
+                </div>
+                <Reglage nom="Latence" v={decalage} min={-50} max={300} pas={5} affiche={`${decalage} ms`} onChange={(v) => { setDecalage(v); localStorage.setItem('cabine.decalage', String(v)); }} />
+                <p className="petit">Si tes prises tombent toujours en retard sur l’instru, monte la latence.</p>
+                {!vide && <button className="lien" onClick={async () => { if (confirm(`Supprimer le projet « ${projet.nom} » et toutes ses prises ?`)) { engine.arreter(); await supprimerProjet(projet); retirer(projet.id); } }}>Supprimer le projet</button>}
+              </>
+            )}
+
+            {onglet === 'sortie' && (
+              <>
+                <h3 style={{ marginBottom: 7 }}>Mastering</h3>
+                <div className="pads">
+                  {MASTERINGS.map((m) => {
+                    const verrou = !m.gratuit && !plan.tousPresets;
+                    return <button key={m.slug} className="pad" data-verrou={verrou} aria-pressed={projet.mastering === m.slug} onClick={() => (verrou ? dire(`Le mastering « ${m.nom} » est dans les forfaits Studio et Pro.`, true) : modifier((p) => ({ ...p, mastering: m.slug })))}>{m.nom}{verrou && <Cadenas />}</button>;
+                  })}
+                </div>
+                <div className="deux-champs" style={{ marginTop: 12 }}>
+                  <button className="bouton" disabled={occupe} onClick={() => exporter('mp3')}>Sortir en MP3</button>
+                  <button className="bouton clair" disabled={occupe} onClick={() => exporter('wav')}>Sortir en WAV</button>
+                </div>
+                <button className="bouton clair plein" style={{ marginTop: 8 }} onClick={() => aller('clip')}>Faire le clip sans visage</button>
+                <Pub />
+              </>
+            )}
+          </div>
+        </>
+      )}
     </>
   );
 }

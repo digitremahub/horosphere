@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { aimanter, finProjet, rogner } from '@/lib/edition';
 import { getPreset } from '@/lib/presets';
-import type { Clip, Project } from '@/lib/project';
+import type { Clip, Project, Track } from '@/lib/project';
 
-const REGLE = 24;
-const RANG = 50;
+const REGLE = 22;
+const RANG = 40;
+const COULEURS = ['#f59ab5', '#8fd3b6', '#93b9f0', '#f08a5d', '#c9b6f2', '#e6d36a'];
+export const couleur = (t: Track, i: number) => (t.type === 'instru' ? '#e9d5bf' : COULEURS[i % COULEURS.length]);
 const APPUI = 320; // ms avant qu'un doigt posé attrape un morceau
 const PAR_S = 200; // pics précalculés par seconde
 const ZOOM_MAX = 400;
@@ -38,10 +40,10 @@ type Geste =
 
 export default function Timeline(props: {
   projet: Project; choisie: string | null; clipId: string | null; rec: boolean; aimant: boolean;
-  setAimant: (a: boolean) => void; onChoisir: (piste: string | null, clip: string | null) => void;
+  zoomRef: React.RefObject<(f: number) => void>; onChoisir: (piste: string | null, clip: string | null) => void;
   onPlacer: (pos: number) => void; onClip: (c: Clip) => void;
 }) {
-  const { projet, choisie, rec, aimant } = props;
+  const { projet, choisie, rec } = props;
   const defile = useRef<HTMLDivElement>(null);
   const toile = useRef<HTMLCanvasElement>(null);
   const etat = useRef(props);
@@ -70,6 +72,7 @@ export default function Timeline(props: {
   };
   const zoomerRef = useRef(zoomer);
   zoomerRef.current = zoomer;
+  props.zoomRef.current = zoomer;
 
   useEffect(() => {
     const o = new ResizeObserver(([e]) => setLarge(Math.max(50, e.contentRect.width)));
@@ -206,31 +209,31 @@ export default function Timeline(props: {
       g.font = "600 11px 'Archivo Variable', sans-serif";
       for (let m = Math.floor(sl / k / (4 * noire) / saut) * saut; m * 4 * noire * k - sl < W; m += saut) {
         const x = m * 4 * noire * k - sl;
-        g.fillStyle = '#1f2b1740'; g.fillRect(x, 0, 1, H);
-        g.fillStyle = '#1f2b17'; g.fillText(String(m + 1), x + 4, 16);
+        g.fillStyle = '#50232e'; g.fillRect(x, 0, 1, H);
+        g.fillStyle = '#d8b3ae'; g.fillText(String(m + 1), x + 4, 14);
       }
       if (noire * k > 16) {
-        g.fillStyle = '#1f2b171c';
+        g.fillStyle = '#50232e66';
         const pas = noire * k > 90 ? noire / 4 : noire;
         for (let i = Math.floor(sl / k / pas); i * pas * k - sl < W; i++) g.fillRect(i * pas * k - sl, REGLE, 1, H);
       }
 
       p.pistes.forEach((t, i) => {
         const y = REGLE + i * RANG;
-        g.fillStyle = '#1f2b1738'; g.fillRect(0, y, W, 1);
+        g.fillStyle = t.id === etat.current.choisie ? '#3a1720' : i % 2 ? '#2b0f16' : '#22090f00'; g.globalAlpha = 0.7; g.fillRect(0, y, W, RANG); g.globalAlpha = 1;
         const efface = t.muet || (p.pistes.some((o) => o.solo) && !t.solo);
         for (const brut of t.clips) {
           const tenu = geste && geste.mode !== 'lecture' && geste.origine.id === brut.id;
           const cl = tenu ? (geste as { clip: Clip }).clip : brut;
           const x0 = cl.debut * k - sl, w = cl.duree * k;
           if (x0 > W || x0 + w < 0) continue;
-          const sel = cl.id === clipId, hy = y + 4 - (tenu ? 2 : 0), hh = RANG - 7;
+          const sel = cl.id === clipId, hy = y + 2 - (tenu ? 2 : 0), hh = RANG - 4;
           g.globalAlpha = efface ? 0.3 : 1;
-          g.fillStyle = sel ? '#1f2b17' : t.type === 'instru' ? '#56684a40' : '#1f2b1733';
-          g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 3); g.fill();
+          g.fillStyle = couleur(t, i);
+          g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 5); g.fill();
           const pk = picsDe(cl.audioId, () => { sale = true; });
           if (pk) {
-            g.fillStyle = sel ? '#b9c8a0' : t.type === 'instru' ? '#56684a' : '#1f2b17';
+            g.fillStyle = '#22090fc8';
             const pas = 3;
             for (let x = Math.max(0, Math.ceil(-x0 / pas) * pas); x < w - 2 && x0 + x < W; x += pas) {
               const a = Math.floor((cl.de + x / k) * PAR_S), b = Math.max(a + 1, Math.floor((cl.de + (x + pas) / k) * PAR_S));
@@ -240,9 +243,11 @@ export default function Timeline(props: {
               g.fillRect(x0 + x + 1, hy + (hh - h) / 2, 2, h);
             }
           }
-          if (sel && w > 24) { // poignées pour rogner
-            g.fillStyle = '#c9231a';
-            g.beginPath(); g.roundRect(x0 + 1, hy, 7, hh, 3); g.roundRect(x0 + w - 8, hy, 7, hh, 3); g.fill();
+          if (sel) { g.strokeStyle = '#fbeee2'; g.lineWidth = 2; g.beginPath(); g.roundRect(x0 + 1, hy, Math.max(2, w - 2), hh, 5); g.stroke(); }
+          if (sel && w > 44) { // poignées pour rogner
+            g.fillStyle = '#fbeee2';
+            g.beginPath(); g.roundRect(x0, hy, 8, hh, 5); g.roundRect(x0 + w - 8, hy, 8, hh, 5); g.fill();
+            g.fillStyle = '#22090f'; g.fillRect(x0 + 3.5, hy + hh / 2 - 6, 1.5, 12); g.fillRect(x0 + w - 4.5, hy + hh / 2 - 6, 1.5, 12);
           }
           g.globalAlpha = 1;
           if (tenu && geste && geste.mode !== 'lecture') {
@@ -250,17 +255,17 @@ export default function Timeline(props: {
             const e = geste.mode === 'deplace' ? cl.debut - o.debut : cl.duree - o.duree;
             const txt = `${e < 0 ? '−' : '+'} ${Math.abs(e) < 1 ? `${Math.round(Math.abs(e) * 1000)} ms` : `${Math.abs(e).toFixed(2).replace('.', ',')} s`}`;
             const lw = g.measureText(txt).width + 12, lx = Math.max(2, Math.min(W - lw - 2, x0));
-            g.fillStyle = '#c9231a'; g.fillRect(lx, 3, lw, 18);
-            g.fillStyle = '#fff6f4'; g.fillText(txt, lx + 6, 16);
+            g.fillStyle = '#ff4b33'; g.fillRect(lx, 2, lw, 18);
+            g.fillStyle = '#22090f'; g.fillText(txt, lx + 6, 15);
           }
         }
       });
       const y = REGLE + p.pistes.length * RANG;
       if (enPrise) {
-        g.fillStyle = '#c9231a';
+        g.fillStyle = '#ff4b33';
         for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (RANG - 12)); g.fillRect(t * k - sl, y + (RANG - h) / 2, 2, h); }
-      } else if (!p.pistes.length) { g.fillStyle = '#1f2b17'; g.fillText('Choisis une instru pour commencer', 10, y + 29); }
-      g.fillStyle = '#c9231a';
+      } else if (!p.pistes.length) { g.fillStyle = '#d8b3ae'; g.fillText('Ta première piste arrive ici', 12, y + 24); }
+      g.fillStyle = '#fbeee2';
       g.fillRect(xt - 1, 0, 2, H);
       g.beginPath(); g.moveTo(xt - 6, 0); g.lineTo(xt + 6, 0); g.lineTo(xt, 9); g.fill();
     };
@@ -289,32 +294,22 @@ export default function Timeline(props: {
     };
   }, []);
   const redessiner = useRef(() => {});
-  useEffect(() => { redessiner.current(); }, [projet]);
+  useEffect(() => { redessiner.current(); }, [projet, choisie, large, haut]);
 
   return (
-    <>
-      <div className="tl">
-        <div className="tl-noms">
-          {projet.pistes.map((t) => (
-            <button key={t.id} className="piste-nom" aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
-              <span>{t.nom}</span><small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small>
-            </button>
-          ))}
-          {(rec || !projet.pistes.length) && <span className="piste-nom">{rec ? 'Prise' : 'Vide'}</span>}
-        </div>
-        <div className="tl-defile" ref={defile}>
-          <canvas ref={toile} style={{ width: large, height: haut }} role="img" aria-label="Morceaux sur la timeline. Appui long pour déplacer." />
-          <div style={{ width: total * pps, height: 0 }} />
-        </div>
+    <div className="tl">
+      <div className="tl-noms">
+        {projet.pistes.map((t, i) => (
+          <button key={t.id} className="piste-nom" style={{ '--c': couleur(t, i) } as React.CSSProperties} data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
+            <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? 'Instru' : getPreset(t.preset).nom}</small></span>
+          </button>
+        ))}
+        {(rec || !projet.pistes.length) && <div className="piste-nom" style={{ '--c': rec ? '#ff4b33' : '#50232e' } as React.CSSProperties}><i /><span>{rec ? 'Prise' : 'Piste 1'}</span></div>}
       </div>
-      {projet.pistes.length > 0 && (
-        <div className="tl-pied">
-          <span>Appui long : déplacer</span>
-          <button className="pousse" aria-pressed={aimant} onClick={() => props.setAimant(!aimant)}>Aimant</button>
-          <button aria-label="Dézoomer" onClick={() => zoomer(1 / 1.6)}>−</button>
-          <button aria-label="Zoomer" onClick={() => zoomer(1.6)}>+</button>
-        </div>
-      )}
-    </>
+      <div className="tl-defile" ref={defile}>
+        <canvas ref={toile} style={{ width: large, height: haut }} role="img" aria-label="Morceaux sur la timeline. Appui long pour déplacer." />
+        <div style={{ width: total * pps, height: 0 }} />
+      </div>
+    </div>
   );
 }

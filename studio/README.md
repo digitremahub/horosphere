@@ -51,3 +51,9 @@ L'audio est traité sur le téléphone et ne coûte rien au serveur.
 - L'AutoPitch s'applique après la prise, pas dans le casque pendant l'enregistrement.
 - Partage : menu du téléphone. La publication directe demande une validation de l'app par
   TikTok, Meta et Google.
+
+## Son et montage
+
+- `src/audio/nettoyage.ts` : anti-bruit spectral, dé-esseur et volume régulier, appliqués dans `voix.worker.ts` avant l'AutoPitch. La prise brute n'est jamais modifiée.
+- `src/lib/edition.ts` : montage non destructif (déplacer, couper, rogner, dupliquer).
+- `/api/proprietaire?cle=…` : passe un navigateur en Pro. La clé est dans `PROPRIETAIRE_CLE`, jamais dans le dépôt.

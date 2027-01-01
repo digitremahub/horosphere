@@ -4,7 +4,7 @@ import { engine } from '@/audio/engine';
 import { sauverMedia } from '@/audio/store';
 import { finProjet } from '@/lib/edition';
 import { uid } from '@/lib/project';
-import { api, message, useApp } from './ctx';
+import { api, message, remplir, useApp } from './ctx';
 import Pub from './Pub';
 import { DECORS, H, L, dessiner, type Decor } from './visuels';
 
@@ -194,7 +194,7 @@ export default function Clip() {
         <div className="puces">
           {[15, 30, 60, 180].map((d) => <button key={d} className="puce" disabled={progres !== null} aria-pressed={duree === d} onClick={() => (d > plan.dureeClipMax ? dire(`Le forfait ${plan.nom} va jusqu’à ${plan.dureeClipMax} s.`, true) : setDuree(d))}>{d === 180 ? '3 min' : `${d} s`}</button>)}
         </div>
-        <label className="reglage">Départ<input type="range" disabled={progres !== null} min={0} max={Math.max(0, Math.floor(total - 5))} step={1} value={debut} onChange={(e) => setDebut(+e.target.value)} /><output>{Math.floor(debut / 60)}:{String(debut % 60).padStart(2, '0')}</output></label>
+        <label className="reglage">Départ<input type="range" disabled={progres !== null} min={0} max={Math.max(0, Math.floor(total - 5))} step={1} value={debut} style={remplir(debut, 0, Math.max(0, Math.floor(total - 5)))} onChange={(e) => setDebut(+e.target.value)} /><output>{Math.floor(debut / 60)}:{String(debut % 60).padStart(2, '0')}</output></label>
         {projet.paroles.trim()
           ? <button className="puce" aria-pressed={avecParoles} onClick={() => setAvecParoles(!avecParoles)}>{avecParoles ? 'Paroles affichées' : 'Paroles masquées'}</button>
           : <p className="petit">Écris tes paroles dans le studio pour les afficher, réparties sur la durée de l’extrait.</p>}

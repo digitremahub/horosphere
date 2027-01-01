@@ -47,7 +47,7 @@ export default function Forfaits() {
   const choisir = async (p: Plan) => {
     if (!moi.email) {
       dire(moi.configure.comptes ? 'Connecte-toi d’abord, juste au-dessus.' : 'Les abonnements ouvrent bientôt.');
-      return scrollTo({ top: 0, behavior: 'smooth' });
+      return document.querySelector('.vue')?.scrollTo({ top: 0, behavior: 'smooth' });
     }
     const change = plan.prixCentimes > 0;
     if (change && !confirm(p.slug === 'pro' ? 'Passer en Pro ? La différence au prorata du mois est débitée maintenant sur ta carte.' : 'Passer en Studio ? Le trop-payé est déduit de ta prochaine facture.')) return;

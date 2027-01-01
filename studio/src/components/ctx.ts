@@ -30,3 +30,6 @@ export const message = (e: unknown) => {
   return e instanceof Error ? e.message : 'Ça a échoué. Réessaie.';
 };
 export const temps = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}.${Math.floor((s * 10) % 10)}`;
+
+/** Part remplie d'un curseur, lue par la feuille de style. */
+export const remplir = (v: number, min: number, max: number) => ({ '--p': `${max > min ? ((v - min) / (max - min)) * 100 : 0}%` }) as React.CSSProperties;

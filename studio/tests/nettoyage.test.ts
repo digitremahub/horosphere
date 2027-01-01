@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { PROPRE, nettoyer } from '../src/audio/nettoyage.ts';
+
+const SR = 48000;
+let g = 42;
+const alea = () => { g = (g * 1103515245 + 12345) & 0x7fffffff; return g / 0x3fffffff - 1; };
+const db = (x: Float32Array, a: number, b: number) => {
+  let s = 0; const i0 = Math.round(a * SR), i1 = Math.round(b * SR);
+  for (let i = i0; i < i1; i++) s += x[i] * x[i];
+  return 10 * Math.log10(s / (i1 - i0) + 1e-14);
+};
+// Phrases de 1 s séparées par 0,5 s de silence.
+const parle = (t: number) => t % 1.5 < 1;
+const voix = (i: number, a = 0.2) => { const t = i / SR; let s = 0; if (parle(t)) for (let h = 1; h <= 12; h++) s += (a / h) * Math.sin(2 * Math.PI * (140 + 12 * Math.sin(5 * t)) * h * t); return s; };
+const seul = { ...PROPRE, sifflantes: 0, niveau: false };
+
+test('le souffle baisse nettement dans les silences, la voix reste intacte', () => {
+  const pur = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i));
+  const sale = pur.map((v) => v + 0.012 * alea());
+  const y = nettoyer(sale, SR, seul);
+  const gainBruit = db(sale, 1.15, 1.4) - db(y, 1.15, 1.4);
+  console.log(`souffle -${gainBruit.toFixed(1)} dB`);
+  assert.ok(gainBruit > 14, `bruit -${gainBruit.toFixed(1)} dB`);
+  assert.ok(Math.abs(db(y, 3.2, 3.8) - db(pur, 3.2, 3.8)) < 1);
+  const err = (a: Float32Array) => db(a.map((v, i) => v - pur[i]), 3.1, 3.9);
+  assert.ok(err(y) < err(sale) - 3, `erreur ${err(sale).toFixed(1)} → ${err(y).toFixed(1)}`);
+});
+test('une prise sans pause n’est pas prise pour du bruit', () => {
+  const x = Float32Array.from({ length: SR * 3 }, (_, i) => 0.2 * Math.sin(i * 0.03) + 0.1 * Math.sin(i * 0.06));
+  const y = nettoyer(x, SR, seul);
+  assert.ok(Math.abs(db(y, 1, 2) - db(x, 1, 2)) < 1, `${db(y, 1, 2) - db(x, 1, 2)}`);
+});
+test('les sifflantes baissent, pas le reste', () => {
+  const x = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i));
+  let p = 0;
+  for (let i = Math.round(1.1 * SR); i < 1.3 * SR; i++) { const b = alea(); x[i] += 0.2 * (b - p); p = b; }
+  const o = { ...seul, bruit: 0 };
+  const y = nettoyer(x, SR, { ...o, sifflantes: 1 });
+  assert.ok(db(x, 1.15, 1.25) - db(y, 1.15, 1.25) > 3, `${db(x, 1.15, 1.25) - db(y, 1.15, 1.25)}`);
+  assert.ok(Math.abs(db(x, 3.2, 3.8) - db(y, 3.2, 3.8)) < 0.5);
+});
+test('les phrases faibles et fortes se rapprochent', () => {
+  const x = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i, i < SR * 3 ? 0.03 : 0.3));
+  const y = nettoyer(x, SR, { ...seul, niveau: true });
+  const ecart = (a: Float32Array) => db(a, 4.7, 5.3) - db(a, 1.7, 2.3);
+  assert.ok(ecart(x) > 19 && ecart(y) < 6, `${ecart(x).toFixed(1)} → ${ecart(y).toFixed(1)}`);
+});
+test('silence et prises courtes', () => {
+  for (const x of [new Float32Array(SR), new Float32Array(100)]) assert.ok(nettoyer(x, SR, PROPRE).every(Number.isFinite));
+});
+test('3 minutes se traitent vite', () => {
+  const x = Float32Array.from({ length: SR * 180 }, (_, i) => voix(i) + 0.01 * alea());
+  const t = performance.now(); nettoyer(x, SR, PROPRE);
+  console.log(`3 min en ${Math.round(performance.now() - t)} ms`);
+});

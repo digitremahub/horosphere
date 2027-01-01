@@ -2,6 +2,7 @@ import { getMastering, getPreset } from '../lib/presets.ts';
 import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
+import { PROPRE } from './nettoyage.ts';
 import { lireAudio, type AudioData } from './store.ts';
 
 const toBuffer = (a: AudioData, canaux = a.canaux) => {
@@ -52,15 +53,15 @@ export class Engine {
     return b;
   }
 
-  private corriger(x: Float32Array, sr: number, o: object): Promise<Float32Array> {
+  private traiter(audioId: string, x: Float32Array, sr: number, o: object): Promise<Float32Array> {
     if (!this.worker) {
-      this.worker = new Worker(new URL('./pitch.worker.ts', import.meta.url), { type: 'module' });
+      this.worker = new Worker(new URL('./voix.worker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = (e) => {
         this.attente.get(e.data.id)?.res(e.data.y);
         this.attente.delete(e.data.id);
       };
       this.worker.onerror = () => {
-        for (const a of this.attente.values()) a.rej(new Error("L'AutoPitch a échoué."));
+        for (const a of this.attente.values()) a.rej(new Error("Le traitement de la voix a échoué."));
         this.attente.clear();
         this.worker = undefined;
       };
@@ -69,7 +70,7 @@ export class Engine {
     return new Promise((res, rej) => {
       this.attente.set(id, { res, rej });
       const copie = x.slice();
-      this.worker!.postMessage({ id, x: copie, sr, o }, [copie.buffer]);
+      this.worker!.postMessage({ id, audioId, x: copie, sr, ...o }, [copie.buffer]);
     });
   }
 
@@ -79,16 +80,20 @@ export class Engine {
     return new Map(await Promise.all(ids.map(async (id) => [id, await this.buffer(id, t, p)] as const)));
   }
 
-  /** AutoPitch compris. Résultat gardé en cache. */
+  /** Nettoyage et AutoPitch compris. Résultat gardé en cache. */
   private async buffer(audioId: string, t: Track, p: Project): Promise<AudioBuffer> {
     const brut = await this.brut(audioId);
-    if (t.type === 'instru' || !t.autopitch.actif) return brut;
-    const o = { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.force, vitesse: t.autopitch.vitesse };
+    const propre = t.propre ?? PROPRE;
+    if (t.type === 'instru' || (!t.autopitch.actif && !propre.actif)) return brut;
+    const o = {
+      propre: propre.actif ? propre : null,
+      pitch: t.autopitch.actif ? { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.force, vitesse: t.autopitch.vitesse } : null,
+    };
     const cle = audioId + JSON.stringify(o);
     let r = this.corriges.get(cle);
     if (!r) {
       for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
-      r = this.corriger(brut.getChannelData(0), brut.sampleRate, o).then((y) => {
+      r = this.traiter(audioId, brut.getChannelData(0), brut.sampleRate, o).then((y) => {
         const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: brut.sampleRate });
         b.copyToChannel(y as Float32Array<ArrayBuffer>, 0);
         return b;

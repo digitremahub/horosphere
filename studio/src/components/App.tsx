@@ -58,7 +58,7 @@ export default function App() {
   const modifier = useCallback((f: (p: Project) => Project) => {
     setProjets((l) => l && l.map((p) => (p.id === courant ? { ...f(p), modifie: Date.now() } : p)));
   }, [courant]);
-  const aller = useCallback((v: Vue) => { engine.arreter(); setVue(v); scrollTo(0, 0); }, []);
+  const aller = useCallback((v: Vue) => { engine.arreter(); setVue(v); }, []);
 
   const valeur = useMemo(() => projet && { moi, plan, recharger, projet, modifier, aller, dire }, [moi, plan, recharger, projet, modifier, aller, dire]);
 
@@ -93,7 +93,7 @@ export default function App() {
       </header>
       {valeur && (
         <AppCtx.Provider value={valeur}>
-          <main className="vue" key={vue + courant}>
+          <main className={vue === 'studio' ? 'vue plein' : 'vue'} key={vue + courant}>
             {vue === 'studio' && <Studio retirer={retirer} />}
             {vue === 'clip' && <Clip />}
             {vue === 'partage' && <Partage />}
