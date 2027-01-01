@@ -1,4 +1,5 @@
 import type { Propre } from '../audio/nettoyage.ts';
+import type { Reglages } from './presets.ts';
 import type { Gamme } from '../audio/pitch.ts';
 
 /** Un morceau de prise posé sur la timeline. Temps en secondes. */
@@ -24,6 +25,8 @@ export type Track = {
   preset: string;
   /** Dosage de l'ambiance (delay, reverb, largeur), 0 à 1,5. */
   effets: number;
+  /** Retouches du preset ; absent = preset d'origine. */
+  reglages?: Reglages;
   /** Absent sur les pistes d'avant le nettoyage : on applique alors PROPRE. */
   propre?: Propre;
   autopitch: { actif: boolean; force: number; vitesse: number };

@@ -1,4 +1,4 @@
-import { getMastering, getPreset } from '../lib/presets.ts';
+import { getMastering, getPreset, regler } from '../lib/presets.ts';
 import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
@@ -10,6 +10,17 @@ const toBuffer = (a: AudioData, canaux = a.canaux) => {
   canaux.forEach((c, i) => b.copyToChannel(c as Float32Array<ArrayBuffer>, i));
   return b;
 };
+
+/** Le détecteur de voix n'accepte que du 48 kHz. */
+async function en48k(b: AudioBuffer): Promise<Float32Array> {
+  if (b.sampleRate === 48000) return b.getChannelData(0);
+  const ctx = new OfflineAudioContext(1, Math.ceil(b.duration * 48000), 48000);
+  const s = ctx.createBufferSource();
+  s.buffer = b;
+  s.connect(ctx.destination);
+  s.start();
+  return (await ctx.startRendering()).getChannelData(0);
+}
 
 export type Prise = { canaux: Float32Array[]; sampleRate: number };
 
@@ -57,7 +68,9 @@ export class Engine {
     if (!this.worker) {
       this.worker = new Worker(new URL('./voix.worker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = (e) => {
-        this.attente.get(e.data.id)?.res(e.data.y);
+        const a = this.attente.get(e.data.id);
+        if (e.data.erreur) a?.rej(new Error('Le traitement de la voix a échoué.'));
+        else a?.res(e.data.y);
         this.attente.delete(e.data.id);
       };
       this.worker.onerror = () => {
@@ -93,8 +106,8 @@ export class Engine {
     let r = this.corriges.get(cle);
     if (!r) {
       for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
-      r = this.traiter(audioId, brut.getChannelData(0), brut.sampleRate, o).then((y) => {
-        const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: brut.sampleRate });
+      r = en48k(brut).then((x) => this.traiter(audioId, x, 48000, o)).then((y) => {
+        const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: 48000 });
         b.copyToChannel(y as Float32Array<ArrayBuffer>, 0);
         return b;
       });
@@ -120,7 +133,7 @@ export class Engine {
       pan.pan.value = t.pan;
       let entree: AudioNode = gain;
       if (t.type === 'voix') {
-        const c = chaineVoix(ctx, getPreset(t.preset), p.bpm, t.effets);
+        const c = chaineVoix(ctx, regler(getPreset(t.preset), t.reglages), p.bpm, t.effets);
         entree = c.entree;
         c.sortie.connect(gain);
       }
@@ -206,12 +219,13 @@ export class Engine {
     }
   }
 
-  async enregistrer(p: Project, de: number): Promise<void> {
+  async enregistrer(p: Project, de: number, sansCasque = false): Promise<void> {
     const ctx = await this.contexte();
     if (!navigator.mediaDevices) throw new Error('Le micro demande une connexion sécurisée (https).');
-    // Les traitements « appel téléphonique » écrasent la voix : on les coupe.
+    // Les traitements « appel téléphonique » écrasent la voix : on les coupe,
+    // sauf sans casque, où seul l'anti-écho retire l'instru du haut-parleur.
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      audio: { echoCancellation: sansCasque, noiseSuppression: sansCasque, autoGainControl: false },
     });
     try {
       await ctx.audioWorklet.addModule('/recorder-worklet.js');

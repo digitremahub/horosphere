@@ -1,6 +1,8 @@
 // Presets de voix. Un nouveau style de musique = une nouvelle entrée dans
 // GENRES + ses presets : aucun code audio à écrire.
 
+import type { Track } from './project.ts';
+
 export type GenreSlug = 'rap' | 'rnb' | 'afro' | 'pop' | 'reggaeton' | 'rock' | 'electro';
 
 export const GENRES: { slug: GenreSlug; nom: string; disponible: boolean }[] = [
@@ -116,6 +118,34 @@ export const PRESETS: VoicePreset[] = [
 ];
 
 export const getPreset = (slug: string) => PRESETS.find((p) => p.slug === slug) ?? PRESETS[0];
+
+/** Retouches possibles sur un preset. Tonalité en dB, le reste de 0 à 1. */
+export type Reglages = Partial<Record<'grave' | 'medium' | 'aigu' | 'comp' | 'satu' | 'echo' | 'reverb' | 'largeur', number>>;
+
+const ECHO_MAX = 0.5, REVERB_MAX = 0.5;
+export const reglagesDe = (p: VoicePreset): Required<Reglages> => ({
+  grave: 0, medium: 0, aigu: 0,
+  comp: (-p.comp.seuil - 10) / 30, satu: p.saturation, largeur: p.largeur,
+  echo: (p.delay?.niveau ?? 0) / ECHO_MAX, reverb: (p.reverb?.niveau ?? 0) / REVERB_MAX,
+});
+
+/** Applique les retouches. Ce qui n'est pas retouché reste celui du preset. */
+export function regler(p: VoicePreset, r?: Reglages): VoicePreset {
+  if (!r) return p;
+  const q: VoicePreset = { ...p, eq: [...p.eq] };
+  if (r.grave) q.eq.push([180, r.grave, 0.7]);
+  if (r.medium) q.eq.push([1500, r.medium, 0.7]);
+  if (r.aigu) q.air = p.air + r.aigu;
+  if (r.comp !== undefined) q.comp = { ...p.comp, seuil: -10 - 30 * r.comp, ratio: 1 + 9 * r.comp };
+  if (r.satu !== undefined) q.saturation = r.satu;
+  if (r.largeur !== undefined) q.largeur = r.largeur;
+  if (r.echo !== undefined) q.delay = r.echo ? { temps: 1, retour: 0.28, ...p.delay, niveau: r.echo * ECHO_MAX } : undefined;
+  if (r.reverb !== undefined) q.reverb = r.reverb ? { duree: 1.4, ...p.reverb, niveau: r.reverb * REVERB_MAX } : undefined;
+  return q;
+}
+
+/** Preset gardé par l'utilisateur, avec nettoyage et AutoPitch. */
+export type MonPreset = { id: string; nom: string } & Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;
 
 export type Mastering = {
   slug: string; nom: string; gratuit: boolean;

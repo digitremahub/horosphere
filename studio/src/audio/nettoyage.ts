@@ -1,8 +1,11 @@
 // Nettoyage de la voix avant AutoPitch et effets : bruit de fond, sifflantes,
-// volume irrégulier. Tout se passe sur le téléphone, la prise brute est gardée.
+// volume irrégulier. RNNoise dit où est la voix ; le filtre spectral retire le
+// bruit sans changer le timbre ; les silences sont fermés. Tout se passe sur le téléphone, la prise brute est gardée.
+
+import type { Voix } from './rnnoise.ts';
 
 export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean };
-export const PROPRE: Propre = { actif: true, bruit: 0.6, sifflantes: 0.5, niveau: true };
+export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true };
 
 function creerFFT(n: number) {
   const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2), rev = new Uint16Array(n);
@@ -27,7 +30,24 @@ function creerFFT(n: number) {
 
 const quantile = (v: number[], q: number) => v[Math.min(v.length - 1, Math.floor(v.length * q))];
 
-export function nettoyer(x: Float32Array, sr: number, o: Propre): Float32Array {
+const PAS_V = 480;
+/** Gain 0-1 par trame de 10 ms : ouvert sur la voix, fermé ailleurs. */
+export function presence({ y, vad }: Voix): Float32Array {
+  const n = vad.length, e = new Float32Array(n);
+  for (let t = 0; t < n; t++) for (let i = t * PAS_V, f = Math.min(y.length, i + PAS_V); i < f; i++) e[t] += y[i] * y[i];
+  const fort = quantile([...e].sort((a, b) => a - b), 0.95);
+  const ouvert = new Uint8Array(n);
+  // Marges : 50 ms avant pour l'attaque des consonnes, 150 ms après pour les fins de mots.
+  for (let t = 0; t < n; t++) if (e[t] > fort * 1e-3 && vad[t] > 0.35) ouvert.fill(1, Math.max(0, t - 5), t + 16);
+  const g = new Float32Array(n);
+  let v = 0;
+  for (let t = 0; t < n; t++) { v += (ouvert[t] - v) * (ouvert[t] ? 0.6 : 0.15); g[t] = v; }
+  return g;
+}
+
+/** `voix` exige du 48 kHz. Sans lui, le bruit est estimé sur les passages calmes. */
+export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): Float32Array {
+  const porte = voix && o.bruit > 0 ? presence(voix) : null;
   const N = sr > 30000 ? 1024 : 512, pas = N / 2, M = N / 2 + 1;
   if (x.length < N * 4) return x.slice();
   const fft = creerFFT(N);
@@ -53,7 +73,11 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre): Float32Array {
   const nuls = energies.findIndex((e) => e[0] > 1e-9);
   if (nuls < 0) return x.slice();
   if (nuls < energies.length * 0.05) energies = energies.slice(nuls);
-  const calmes = energies.slice(0, Math.max(1, Math.floor(energies.length * 0.1)));
+  let calmes = energies.slice(0, Math.max(1, Math.floor(energies.length * 0.1)));
+  // Avec le détecteur, l'empreinte vient de tous les passages sans voix.
+  const sansVoix = porte ? energies.filter(([, t]) => (porte[Math.min(porte.length - 1, Math.floor((t * pas) / PAS_V))] ?? 1) < 0.02) : [];
+  const sur = sansVoix.length > 20;
+  if (sur) calmes = sansVoix;
   const bruit = new Float32Array(M);
   const saut = Math.max(1, Math.floor(calmes.length / 300));
   let n = 0;
@@ -64,7 +88,7 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre): Float32Array {
   // Prise sans aucune pause : ce « calme » contient de la voix, on se méfie.
   const fort = quantile(energies.map((e) => e[0]), 0.9);
   const ecart = calmes[calmes.length >> 1][0] / fort;
-  const confiance = Math.min(1, (0.03 / ecart) ** 2);
+  const confiance = sur ? 1 : Math.min(1, (0.03 / ecart) ** 2);
   for (let b = 0; b < M; b++) bruit[b] = (bruit[b] / n) * confiance * (1.2 + 1.8 * o.bruit) + 1e-12;
 
   // 2. Filtre spectral : bruit puis sifflantes.
@@ -103,7 +127,14 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre): Float32Array {
     for (let i = Math.max(0, -d); i < N && d + i < out.length; i++) out[d + i] += (re[i] * fen[i]) / N;
   }
 
-  if (o.niveau) egaliser(out, sr);
+  if (o.niveau) egaliser(out, sr, porte);
+  if (porte) {
+    const sol = (1 - o.bruit) ** 4;
+    for (let i = 0; i < out.length; i++) {
+      const p = i / PAS_V, a = Math.min(porte.length - 1, Math.floor(p)), b = Math.min(porte.length - 1, a + 1);
+      out[i] *= sol + (1 - sol) * (porte[a] + (porte[b] - porte[a]) * (p - a));
+    }
+  }
   let pic = 0;
   for (const v of out) pic = Math.max(pic, Math.abs(v));
   if (pic > 0.97) for (let i = 0; i < out.length; i++) out[i] *= 0.97 / pic;
@@ -111,7 +142,7 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre): Float32Array {
 }
 
 /** Remonte les phrases faibles et calme les fortes, sans toucher aux silences. */
-function egaliser(x: Float32Array, sr: number) {
+function egaliser(x: Float32Array, sr: number, porte: Float32Array | null) {
   const pas = Math.round(sr * 0.01), n = Math.ceil(x.length / pas);
   const e = new Float32Array(n);
   for (let t = 0; t < n; t++) {
@@ -120,6 +151,8 @@ function egaliser(x: Float32Array, sr: number) {
     e[t] = s / pas;
   }
   const seuil = Math.max(1e-6, quantile([...e].sort((a, b) => a - b), 0.9) * 0.001);
+  // Le détecteur et l'enveloppe ont tous deux un pas de 10 ms en 48 kHz.
+  if (porte) for (let t = 0; t < n; t++) if ((porte[t] ?? 0) < 0.5) e[t] = 0;
   const gains = new Float32Array(n).fill(NaN);
   for (let t = 0; t < n; t++) {
     if (e[t] < seuil) continue;

@@ -6,7 +6,7 @@ import { engine } from '@/audio/engine';
 import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
-import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset } from '@/lib/presets';
+import { GENRES, MASTERINGS, NOTES, PRESETS, getPreset, reglagesDe, type MonPreset } from '@/lib/presets';
 import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer } from '@/lib/edition';
 import { uid, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
@@ -32,13 +32,23 @@ function Bascule({ nom, on, onChange }: { nom: string; on: boolean; onChange: (v
 }
 const Cadenas = () => <svg viewBox="0 0 12 12" aria-label="Forfait Studio"><path d="M2.5 5.5h7v5h-7zM4 5.5V3.8a2 2 0 0 1 4 0v1.7" /></svg>;
 const pct = (v: number) => `${Math.round(v * 100)} %`;
+const CURSEURS = [['grave', 'Graves'], ['medium', 'Médiums'], ['aigu', 'Aigus'], ['comp', 'Compression'], ['satu', 'Saturation'], ['echo', 'Écho'], ['reverb', 'Reverb'], ['largeur', 'Largeur']] as const;
+type Son = Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;
+/** Tout ce qui fait le son d'une voix, toujours dans le même ordre pour être comparable. */
+const sonDe = (t?: Son): Son => ({
+  preset: t?.preset ?? 'trap', reglages: t?.reglages, effets: t?.effets ?? 1,
+  autopitch: t?.autopitch ?? { ...getPreset('trap').pitch }, propre: t?.propre ?? PROPRE,
+});
 const ONGLETS = [['instru', 'Instru'], ['voix', 'Voix'], ['mix', 'Mix'], ['paroles', 'Paroles'], ['projet', 'Projet']] as const;
 
 export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const { projet, modifier, plan, dire, aller } = useApp();
   const [etat, setEtat] = useState<'arret' | 'prepare' | 'joue' | 'rec'>('arret');
   const [choisie, setChoisie] = useState<string | null>(projet.pistes.find((t) => t.type === 'voix')?.id ?? null);
-  const [presetVoix, setPresetVoix] = useState('trap');
+  // Réglages de la prochaine prise : elle reprend les derniers utilisés.
+  const [prochaine, setProchaine] = useState<Son>(() => sonDe(projet.pistes.findLast((t) => t.type === 'voix')));
+  const [miens, setMiens] = useState<MonPreset[]>([]);
+  const [sansCasque, setSansCasque] = useState(false);
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
   const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie'>(projet.pistes.length ? 'voix' : 'instru');
@@ -55,21 +65,21 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const piste = projet.pistes.find((t) => t.id === choisie);
   const rec = etat === 'rec';
 
-  useEffect(() => { setDecalage(Number(localStorage.getItem('cabine.decalage') ?? 0)); return () => { engine.finir(0); engine.arreter(); }; }, []);
+  useEffect(() => { try { setMiens(JSON.parse(localStorage.getItem('cabine.presets') ?? '[]')); } catch { /* liste illisible : on repart de zéro */ } setSansCasque(localStorage.getItem('cabine.sansCasque') === '1'); setDecalage(Number(localStorage.getItem('cabine.decalage') ?? 0)); return () => { engine.finir(0); engine.arreter(); }; }, []);
   useEffect(() => { engine.reglerNiveaux(projet); }, [projet]);
 
   // Changer le son pendant la lecture la relance au même endroit.
-  const son = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch, t.propre])]);
-  const sonAvant = useRef(son);
+  const signature = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch, t.propre, t.reglages])]);
+  const sonAvant = useRef(signature);
   useEffect(() => {
-    if (sonAvant.current === son) return;
-    sonAvant.current = son;
+    if (sonAvant.current === signature) return;
+    sonAvant.current = signature;
     if (etatRef.current !== 'joue') return;
     const t = setTimeout(() => {
       if (etatRef.current === 'joue') engine.jouer(projetRef.current, engine.position).catch((e) => dire(message(e)));
     }, 180);
     return () => clearTimeout(t);
-  }, [son, dire]);
+  }, [signature, dire]);
 
   useEffect(() => {
     let raf = 0;
@@ -155,7 +165,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     depart.current = engine.position >= duree && duree > 0 ? 0 : engine.position;
     setEtat('prepare');
     try {
-      await engine.enregistrer(projet, depart.current);
+      await engine.enregistrer(projet, depart.current, sansCasque);
       setEtat('rec');
     } catch (e) { engine.arreter(); setEtat('arret'); dire(message(e)); }
   };
@@ -169,8 +179,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const pic = prise.canaux[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     if (pic > 0.985) dire('Ta voix sature le micro. Recule un peu et refais la prise, le nettoyage ne peut pas le réparer.');
     else if (pic < 0.03) dire('La prise est très faible. Rapproche-toi du micro, à une main de distance.');
-    const pr = getPreset(presetVoix);
-    const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, preset: pr.slug, autopitch: { ...pr.pitch } }, depart.current);
+    const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, ...prochaine }, depart.current);
     editer([...projetRef.current.pistes, t]);
     setChoisie(t.id);
     setClipId(t.clips[0].id);
@@ -209,24 +218,40 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       aller('partage');
     });
   };
+  // Sans piste de voix choisie, on règle la dernière : ça s'entend toujours.
+  const voix = piste?.type === 'voix' ? piste : projet.pistes.findLast((t) => t.type === 'voix');
+  const son = voix ? sonDe(voix) : prochaine;
+  const reg = { ...reglagesDe(getPreset(son.preset)), ...son.reglages };
+  const retouche = Object.keys(son.reglages ?? {}).length > 0;
+  const regle = (x: Partial<Son>) => {
+    setProchaine({ ...son, ...x });
+    if (voix) majPiste(voix.id, x);
+  };
+  const verrouille = (slug: string) => !getPreset(slug).gratuit && !plan.tousPresets;
   const appliquerPreset = (slug: string) => {
     const p = getPreset(slug);
-    if (!p.gratuit && !plan.tousPresets) return dire(`« ${p.nom} » est dans les forfaits Studio et Pro.`, true);
-    setPresetVoix(slug);
-    if (piste?.type === 'voix') majPiste(piste.id, { preset: slug, autopitch: { ...p.pitch } });
+    if (verrouille(slug)) return dire(`« ${p.nom} » est dans les forfaits Studio et Pro.`, true);
+    regle({ preset: slug, autopitch: { ...p.pitch }, reglages: undefined, effets: 1 });
   };
+  const garderMiens = (l: MonPreset[]) => { setMiens(l); localStorage.setItem('cabine.presets', JSON.stringify(l)); };
+  const enregistrerPreset = () => {
+    const nom = prompt('Nom de ton preset', 'Ma voix')?.trim().slice(0, 24);
+    if (!nom) return;
+    garderMiens([...miens.filter((m) => m.nom !== nom), { id: uid(), nom, ...son }]);
+    dire(`« ${nom} » est dans tes presets, pour tous tes projets.`);
+  };
+  const memeSon = (m: MonPreset) => JSON.stringify(sonDe(m)) === JSON.stringify(son);
   const placer = (pos: number) => {
     if (rec || etat === 'prepare') return;
     if (etat === 'joue') engine.jouer(projet, pos).catch((e) => dire(message(e)));
     else engine.placer(pos);
   };
 
-  const presetActif = piste?.type === 'voix' ? piste.preset : presetVoix;
   const occupe = tache !== null;
   const vide = !projet.pistes.length && !rec;
 
-  const voix = piste?.type === 'voix' ? piste : null;
-  const propre = voix?.propre ?? PROPRE;
+  const propre = son.propre ?? PROPRE;
+  const mien = miens.find(memeSon);
   const info = tache ? `${tache}…`
     : rec ? 'Quatre temps de décompte, puis c’est à toi.'
     : clip ? 'Appui long pour déplacer. Tire les bords pour rogner.'
@@ -289,36 +314,52 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                   </div>
                   <div className="pads">
                     {PRESETS.map((p) => {
-                      const verrou = !p.gratuit && !plan.tousPresets;
-                      return <button key={p.slug} className="pad" data-verrou={verrou} aria-pressed={presetActif === p.slug} onClick={() => appliquerPreset(p.slug)}>{p.nom}{verrou && <Cadenas />}</button>;
+                      const verrou = verrouille(p.slug);
+                      return <button key={p.slug} className="pad" data-verrou={verrou} aria-pressed={son.preset === p.slug && !mien} onClick={() => appliquerPreset(p.slug)}>{p.nom}{verrou && <Cadenas />}</button>;
                     })}
                   </div>
-                  <p className="petit" style={{ marginTop: 6 }}>{getPreset(presetActif).description}.</p>
-                  {voix && <Reglage nom="Ambiance" v={voix.effets} min={0} max={1.5} pas={0.05} affiche={pct(voix.effets)} onChange={(effets) => majPiste(voix.id, { effets })} />}
+                  {miens.length > 0 && (
+                    <>
+                      <p className="petit" style={{ margin: '9px 0 5px' }}>Mes presets</p>
+                      <div className="pads">
+                        {miens.map((m) => <button key={m.id} className="pad" data-verrou={verrouille(m.preset)} aria-pressed={m === mien} onClick={() => (verrouille(m.preset) ? dire(`« ${m.nom} » utilise un preset des forfaits Studio et Pro.`, true) : regle(sonDe(m)))}>{m.nom}</button>)}
+                      </div>
+                    </>
+                  )}
+                  <p className="petit" style={{ marginTop: 6 }}>{mien ? `Ton preset, sur la base de ${getPreset(son.preset).nom}` : getPreset(son.preset).description}.</p>
                 </section>
-                {voix ? (
-                  <>
-                    <section className="groupe">
-                      <Bascule nom="Nettoyage de la voix" on={propre.actif} onChange={(actif) => majPiste(voix.id, { propre: { ...propre, actif } })} />
-                      {propre.actif && (
-                        <>
-                          <Reglage nom="Anti-bruit" v={propre.bruit} min={0} max={1} pas={0.05} affiche={pct(propre.bruit)} onChange={(bruit) => majPiste(voix.id, { propre: { ...propre, bruit } })} />
-                          <Reglage nom="Anti « s »" v={propre.sifflantes} min={0} max={1} pas={0.05} affiche={pct(propre.sifflantes)} onChange={(sifflantes) => majPiste(voix.id, { propre: { ...propre, sifflantes } })} />
-                          <label className="reglage">Volume<span className="petit">Égalise les phrases faibles et fortes</span><button className="bascule" role="switch" aria-checked={propre.niveau} aria-label="Volume régulier" onClick={() => majPiste(voix.id, { propre: { ...propre, niveau: !propre.niveau } })} /></label>
-                        </>
-                      )}
-                    </section>
-                    <section className="groupe">
-                      <Bascule nom="AutoPitch" on={voix.autopitch.actif} onChange={(actif) => majPiste(voix.id, { autopitch: { ...voix.autopitch, actif } })} />
-                      {voix.autopitch.actif && (
-                        <>
-                          <Reglage nom="Force" v={voix.autopitch.force} min={0} max={1} pas={0.05} affiche={pct(voix.autopitch.force)} onChange={(force) => majPiste(voix.id, { autopitch: { ...voix.autopitch, force } })} />
-                          <Reglage nom="Souplesse" v={voix.autopitch.vitesse} min={0} max={150} pas={5} affiche={voix.autopitch.vitesse ? `${voix.autopitch.vitesse} ms` : 'robot'} onChange={(vitesse) => majPiste(voix.id, { autopitch: { ...voix.autopitch, vitesse } })} />
-                        </>
-                      )}
-                    </section>
-                  </>
-                ) : projet.pistes.some((t) => t.type === 'voix') && <p className="petit" style={{ marginTop: 8 }}>Touche une piste de voix pour régler le nettoyage et l’AutoPitch.</p>}
+                <section className="groupe">
+                  <div className="rangee entre">
+                    <h3>Modifier {mien?.nom ?? getPreset(son.preset).nom}</h3>
+                    {retouche && !mien && <button className="mini" onClick={() => regle({ reglages: undefined })}>Réinitialiser</button>}
+                    {mien && <button className="mini" onClick={() => { if (confirm(`Supprimer ton preset « ${mien.nom} » ? Tes pistes gardent leur son.`)) garderMiens(miens.filter((m) => m !== mien)); }}>Supprimer</button>}
+                  </div>
+                  {CURSEURS.map(([k, nom]) => {
+                    const ton = k === 'grave' || k === 'medium' || k === 'aigu';
+                    return <Reglage key={k} nom={nom} v={reg[k]} min={ton ? -12 : 0} max={ton ? 12 : 1} pas={ton ? 0.5 : 0.01} affiche={ton ? `${reg[k] > 0 ? '+' : ''}${String(reg[k]).replace('.', ',').replace('-', '−')} dB` : pct(reg[k])} onChange={(v) => regle({ reglages: { ...son.reglages, [k]: v } })} />;
+                  })}
+                  {!mien && <button className="bouton clair plein" style={{ marginTop: 6 }} onClick={enregistrerPreset}>Enregistrer dans mes presets</button>}
+                </section>
+                <section className="groupe">
+                  <Bascule nom="Nettoyage de la voix" on={propre.actif} onChange={(actif) => regle({ propre: { ...propre, actif } })} />
+                  {propre.actif && (
+                    <>
+                      <Reglage nom="Anti-bruit" v={propre.bruit} min={0} max={1} pas={0.05} affiche={pct(propre.bruit)} onChange={(bruit) => regle({ propre: { ...propre, bruit } })} />
+                      <Reglage nom="Anti « s »" v={propre.sifflantes} min={0} max={1} pas={0.05} affiche={pct(propre.sifflantes)} onChange={(sifflantes) => regle({ propre: { ...propre, sifflantes } })} />
+                      <label className="reglage">Volume<span className="petit">Égalise les phrases faibles et fortes</span><button className="bascule" role="switch" aria-checked={propre.niveau} aria-label="Volume régulier" onClick={() => regle({ propre: { ...propre, niveau: !propre.niveau } })} /></label>
+                    </>
+                  )}
+                  <label className="reglage">Sans casque<span className="petit">Retire l’instru du micro, voix moins riche. Pour les prochaines prises.</span><button className="bascule" role="switch" aria-checked={sansCasque} aria-label="J’enregistre sans casque" onClick={() => { setSansCasque(!sansCasque); localStorage.setItem('cabine.sansCasque', sansCasque ? '0' : '1'); }} /></label>
+                </section>
+                <section className="groupe">
+                  <Bascule nom="AutoPitch" on={son.autopitch.actif} onChange={(actif) => regle({ autopitch: { ...son.autopitch, actif } })} />
+                  {son.autopitch.actif && (
+                    <>
+                      <Reglage nom="Force" v={son.autopitch.force} min={0} max={1} pas={0.05} affiche={pct(son.autopitch.force)} onChange={(force) => regle({ autopitch: { ...son.autopitch, force } })} />
+                      <Reglage nom="Souplesse" v={son.autopitch.vitesse} min={0} max={150} pas={5} affiche={son.autopitch.vitesse ? `${son.autopitch.vitesse} ms` : 'robot'} onChange={(vitesse) => regle({ autopitch: { ...son.autopitch, vitesse } })} />
+                    </>
+                  )}
+                </section>
               </>
             )}
 

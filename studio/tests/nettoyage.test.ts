@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { chargerRnnoise } from '../src/audio/rnnoise.ts';
 import { PROPRE, nettoyer } from '../src/audio/nettoyage.ts';
 
 const SR = 48000;
@@ -53,4 +55,27 @@ test('3 minutes se traitent vite', () => {
   const x = Float32Array.from({ length: SR * 180 }, (_, i) => voix(i) + 0.01 * alea());
   const t = performance.now(); nettoyer(x, SR, PROPRE);
   console.log(`3 min en ${Math.round(performance.now() - t)} ms`);
+});
+
+const bruitRue = (n: number) => { let l = 0; return Float32Array.from({ length: n }, (_, i) => { l += 0.1 * (alea() - l); return 0.25 * l * (0.5 + 0.5 * Math.sin((i / SR) * 1.7)) + (i % 31000 < 400 ? 0.05 * alea() : 0); }); };
+test('bruit de rue changeant : silences vidés, voix gardée', () => {
+  const pur = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i));
+  const sale = bruitRue(pur.length).map((b, i) => b + pur[i]);
+  const vad = Float32Array.from({ length: 600 }, (_, t) => (parle(t / 100) ? 0.95 : 0.05));
+  const y = nettoyer(sale, SR, seul, { y: pur, vad });
+  const g = db(sale, 1.3, 1.45) - db(y, 1.3, 1.45);
+  assert.ok(g > 30, `-${g.toFixed(1)} dB`);
+  assert.ok(Math.abs(db(y, 3.1, 3.9) - db(pur, 3.1, 3.9)) < 1.5);
+});
+test('RNNoise se charge, sans décalage ni valeur folle', async () => {
+  const sep = await chargerRnnoise(readFileSync('public/rnnoise.wasm'));
+  const x = Float32Array.from({ length: SR * 3 + 77 }, (_, i) => voix(i) + 0.005 * alea());
+  const { y, vad } = sep(x);
+  assert.equal(y.length, x.length);
+  assert.equal(vad.length, Math.ceil(x.length / 480));
+  let best = [0, -Infinity];
+  for (let d = -480; d <= 480; d += 4) { let c = 0; for (let i = SR * 0.3; i < SR * 0.9; i += 5) c += x[i] * y[i + d]; if (c > best[1]) best = [d, c]; }
+  assert.ok(Math.abs(best[0]) <= 8, `décalage ${best[0]}`);
+  assert.ok(y.every((v) => Math.abs(v) < 1.1));
+  assert.equal(sep(new Float32Array(10)).y.length, 10);
 });
