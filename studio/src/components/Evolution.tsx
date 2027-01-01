@@ -8,8 +8,8 @@ import Molette from './Molette';
 
 const H = 132, BORD = 12, HAUT = 20;
 
-export default function Evolution({ projet, piste, cle, duree, onPiste, onCle, onChange }: {
-  projet: Project; piste: Track; cle: CleEvo; duree: number; onPiste: (id: string) => void; onCle: (c: CleEvo) => void; onChange: (pts: Point[] | undefined, geste: string) => void;
+export default function Evolution({ projet, piste, cle, duree, onCle, onChange }: {
+  projet: Project; piste: Track; cle: CleEvo; duree: number; onCle: (c: CleEvo) => void; onChange: (pts: Point[] | undefined, geste: string) => void;
 }) {
   const m = evolutif(cle), pts = piste.evolutions?.[cle] ?? [], fixe = valeurFixe(piste, cle);
   const [choisi, setChoisi] = useState<number | null>(null);
@@ -53,10 +53,7 @@ export default function Evolution({ projet, piste, cle, duree, onPiste, onCle, o
 
   return (
     <div className="evolution">
-      <div className="deux-champs">
-        <label className="champ">Piste<select value={piste.id} onChange={(e) => onPiste(e.target.value)}>{projet.pistes.map((t) => <option key={t.id} value={t.id}>{t.nom}</option>)}</select></label>
         <label className="champ">Réglage<select value={cle} onChange={(e) => onCle(e.target.value as CleEvo)}>{EVOLUTIFS.map((k) => <option key={k.cle} value={k.cle}>{k.nom}{piste.evolutions?.[k.cle]?.length ? ' •' : ''}</option>)}</select></label>
-      </div>
       <div className="courbe" ref={cadre} role="group" aria-label={`Évolution : ${m.nom}, ${piste.nom}`}
         onPointerDown={(e) => {
           if (!e.isPrimary || e.button) return;

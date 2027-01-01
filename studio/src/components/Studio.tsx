@@ -9,7 +9,7 @@ import { diagnostic, enTexte } from '@/audio/diagnostic';
 import { FORCES, type Bilan } from '@/audio/mastering';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
-import { GENRES, MASTERINGS, NOTES, FINITION, NEUTRE, PRESETS, RACK, getPreset, reglagesDe, retoucher, valeursDe, type Cle, type Molettes, type Finition, type MonPreset, type Reglages, type VoicePreset } from '@/lib/presets';
+import { MASTERINGS, NOTES, FINITION, NEUTRE, PRESETS, RACK, getPreset, reglagesDe, retoucher, valeursDe, type Cle, type Molettes, type Finition, type MonPreset, type Reglages, type VoicePreset } from '@/lib/presets';
 import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer, nomPiste, pisteLibre } from '@/lib/edition';
 import { uid, type Clip, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
@@ -37,7 +37,9 @@ const sonDe = (t?: Son): Son => ({
   preset: t?.preset ?? 'studio', reglages: t?.reglages, effets: t?.effets ?? 1,
   autopitch: t?.autopitch ?? { ...getPreset('studio').pitch }, propre: t?.propre ?? PROPRE,
 });
-const ONGLETS = [['instru', 'Instru'], ['voix', 'Voix'], ['mix', 'Pistes'], ['evo', 'Évolution'], ['paroles', 'Paroles'], ['projet', 'Projet']] as const;
+type Onglet = 'instru' | 'micro' | 'paroles' | 'projet' | 'sortie' | 'clip' | 'piste' | 'mix' | 'voix' | 'fx' | 'evo';
+const TITRES: Partial<Record<Onglet, string>> = { instru: 'Instrus', micro: 'Micro et casque', paroles: 'Paroles', projet: 'Projet', sortie: 'Exporter', clip: 'Morceau' };
+const DE_PISTE: Onglet[] = ['mix', 'voix', 'fx', 'evo'];
 
 const cote = (v: number) => (Math.abs(v) < 0.03 ? 'centre' : `${Math.round(Math.abs(v) * 100)} ${v < 0 ? 'G' : 'D'}`);
 /** Molettes montrées directement dans la vue de toutes les pistes. */
@@ -94,7 +96,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [ecoute, setEcoute] = useState<'avant' | 'apres' | null>(null);
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
-  const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie' | 'piste' | 'clip' | 'fx'>(projet.pistes.length ? 'voix' : 'instru');
+  const [onglet, setOnglet] = useState<Onglet | null>(projet.pistes.length ? null : 'instru');
+  /** Mode simple : ce qui est ouvert par-dessus la vue des pistes. */
+  const [feuille, setFeuille] = useState<'piste' | 'paroles' | 'casque' | null>(null);
   const [avance, setAvance] = useState(() => localStorage.getItem('cabine.mode') === 'avance');
   const [etape, setEtape] = useState<Etape>(projet.pistes.length ? 'voix' : 'instru');
   const zoomer = useRef<(f: number) => void>(() => {});
@@ -175,12 +179,12 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const nomNeuf = () => nomPiste(projetRef.current.pistes);
   const renommer = (t: Track) => { const n = prompt('Nom de la piste', t.nom)?.trim(); if (n) majPiste(t.id, { nom: n.slice(0, 40) }); };
   const ouvrirEvo = (id: string, k: CleEvo) => { setChoisie(id); setClipId(null); setEvoCle(k); setOnglet('evo'); };
-  const pisteVide = (vers: 'piste' | 'mix' = 'piste') => {
+  const pisteVide = () => {
     const t: Track = { id: uid(), nom: nomNeuf(), type: 'voix', clips: [], volume: 1, pan: 0, muet: false, solo: false, ...prochaine };
     editer([...projetRef.current.pistes, t]);
     setChoisie(t.id);
     setClipId(null);
-    setOnglet(vers);
+    setOnglet('piste');
   };
   /** Pose une voix dans la piste vide prévue, ou dans une nouvelle. */
   const poserVoix = (t: Track, libre: Track | undefined) => {
@@ -189,7 +193,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     editer(libre ? l.map((x) => (x.id === libre.id ? fini : x)) : [...l, fini]);
     setChoisie(fini.id);
     setClipId(fini.clips[0].id);
-    setOnglet('voix');
+    setOnglet(null);
+    setFeuille(null);
     return fini;
   };
   /** En mode simple, l'instru choisie se fait entendre aussitôt. */
@@ -206,7 +211,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     modifier((p) => ({ ...p, bpm: beat.bpm, tonique: beat.tonique, gamme: beat.gamme }));
     // Essayer une autre instru maison remplace la précédente.
     editer([t, ...projetRef.current.pistes.filter((x) => !maison(x))]);
-    if (!projetRef.current.pistes.some((x) => x.type === 'voix')) setOnglet('voix');
+    setOnglet(null);
     await faireEcouter();
   });
   const importer = (f: File | undefined, type: 'instru' | 'voix') => f && essayer('Import du fichier', async () => {
@@ -220,7 +225,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     editer([t, ...projetRef.current.pistes.filter((x) => x.id !== vierge)]);
     setChoisie(t.id);
     setClipId(t.clips[0].id);
-    setOnglet('voix');
+    setOnglet(null);
     if (!avance) { engine.arreter(); setEtat('arret'); return faireEcouter(); }
     dire('Instru ajoutée. Règle son tempo et sa tonalité pour que l’AutoPitch tombe juste.');
   });
@@ -263,7 +268,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (engine.casqueSansFil && casque === 'filaire') {
       setCasque('bluetooth');
       localStorage.setItem('cabine.casque', 'bluetooth');
-      if (!prise.etroit) dire('Casque Bluetooth détecté : règle son retard dans l’onglet Voix, sinon ta voix tombera à côté de l’instru.');
+      if (!prise.etroit) dire(`Casque Bluetooth détecté : règle son retard dans « ${avance ? 'Micro' : 'Casque'} », sinon ta voix tombera à côté de l’instru.`);
     }
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
@@ -304,8 +309,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setPerdues([]);
     if (!l.length) return dire('Ces prises sont déjà dans ton projet.');
     editer([...projetRef.current.pistes, ...l]);
-    setOnglet('mix');
-    dire(`${l.length} ${l.length > 1 ? 'prises ramenées' : 'prise ramenée'}, en muet. Touche M pour les écouter une par une.`);
+    setOnglet(null);
+    dire(`${l.length} ${l.length > 1 ? 'prises ramenées' : 'prise ramenée'}, en muet. Ouvre les réglages d’une piste pour l’écouter.`);
   });
   const brutDe = (t: Track) => engine.brut((t.clips.find((c) => c.id === clipId) ?? t.clips[0]).audioId);
   /** La prise entière, telle que le micro l'a captée. MP3 mono : environ 1 Mo par minute. */
@@ -429,8 +434,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
   const occupe = tache !== null;
   const mettreCasque = (k: Casque) => { setCasque(k); localStorage.setItem('cabine.casque', k); };
-  const changerMode = (v: boolean) => { localStorage.setItem('cabine.mode', v ? 'avance' : 'simple'); setAvance(v); setClipId(null); if (v) setOnglet(projet.pistes.length ? 'voix' : 'instru'); else setEtape(projet.pistes.length ? 'voix' : 'instru'); };
-  const allerA = (e: Etape) => { engine.arreter(); engine.placer(0); setEtat('arret'); setClipId(null); setEtape(e); };
+  const changerMode = (v: boolean) => { localStorage.setItem('cabine.mode', v ? 'avance' : 'simple'); setAvance(v); setClipId(null); setFeuille(null); if (v) setOnglet(projet.pistes.length ? null : 'instru'); else setEtape(projet.pistes.length ? 'voix' : 'instru'); };
+  const allerA = (e: Etape) => { engine.arreter(); engine.placer(0); setEtat('arret'); setClipId(null); setFeuille(null); setEtape(e); };
+  const reglerLa = (id: string) => { setChoisie(id); setClipId(null); if (avance) setOnglet('mix'); else setFeuille('piste'); };
   const vide = !duree && !rec;
 
   const propre = { ...PROPRE, ...son.propre };
@@ -439,8 +445,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     : rec ? 'Quatre temps de décompte, puis c’est à toi.'
     : clip ? 'Appui long pour le déplacer.'
     : vide ? 'Choisis une instru, mets ton casque, pose ta voix.'
-    : casque === 'bluetooth' ? (retard ? 'Bluetooth : chante dans le micro du téléphone.' : 'Bluetooth : règle d’abord le retard, onglet Voix.')
-    : 'Casque Bluetooth ? Indique-le dans l’onglet Voix.';
+    : casque === 'bluetooth' ? (retard ? 'Bluetooth : chante dans le micro du téléphone.' : 'Bluetooth : règle d’abord le retard, dans « Micro ».')
+    : 'Casque Bluetooth ? Indique-le dans « Micro ».';
 
   const touches = (
     <>
@@ -452,23 +458,40 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const timeline = (
       <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
         onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
-        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
+        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} onRegler={reglerLa}>
+        {avance && !rec && <button className="ajout" aria-pressed={onglet === 'piste'} onClick={() => pisteVide()}><svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste</button>}
+      </Timeline>
   );
-  const montage = (
-    <>
-        <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
-        <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
+  const retours = (
+    <span className="retours">
+        <button aria-label="Annuler" disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg></button>
+        <button aria-label="Rétablir" disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg></button>
+    </span>
+  );
+  const montage = clip && !rec && (
+    <div className="outils" role="toolbar" aria-label="Montage">
         <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
+        <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
         <button disabled={rec || (!clip && !pisteNue)} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
-    </>
+        {avance && (
+          <>
+        <button aria-pressed={aimant} disabled={rec} onClick={() => setAimant(!aimant)}><svg viewBox="0 0 20 20" aria-hidden><path d="M4 3h4v7a2 2 0 0 0 4 0V3h4v7a6 6 0 0 1-12 0zM4 7h4M12 7h4" /></svg>Aimant</button>
+        <button aria-label="Dézoomer" onClick={() => zoomer.current(1 / 1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5" /></svg>Zoom −</button>
+        <button aria-label="Zoomer" onClick={() => zoomer.current(1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5M9 6.5v5" /></svg>Zoom +</button>
+        <button onClick={() => setOnglet('clip')}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 6h7M14 6h3M3 14h3M10 14h7" /><circle cx="12" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg>Régler</button>
+          </>
+        )}
+    </div>
   );
   const prises = projet.pistes.filter((t) => t.type === 'voix' && t.clips.length), instru = projet.pistes.find((t) => t.type === 'instru');
   const derniere = voix?.clips.length ? voix : prises.at(-1), finVoix = prises.length ? Math.max(...prises.flatMap((t) => t.clips.map((c) => c.debut + c.duree))) : 0;
   const ouverts = PRESETS.filter((p) => !verrouille(p.slug)), fermes = PRESETS.length - ouverts.length;
+  const vuePistes = !avance && !rec && etape === 'voix' && prises.length > 0 && !feuille;
+  const champParoles = <textarea className="texte" aria-label="Paroles" rows={9} placeholder="Une phrase par ligne. Elles s’affichent pendant que tu enregistres." value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />;
   const paroles = (
     <details className="pli">
       <summary>Mes paroles<span>{projet.paroles.trim() ? 'Écrites' : 'Facultatif'}</span></summary>
-      <textarea aria-label="Paroles" rows={6} placeholder="Une phrase par ligne. Elles défilent pendant que tu enregistres." value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />
+      {champParoles}
     </details>
   );
   const ecouteAvec = (
@@ -494,10 +517,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           return <li key={k}><button aria-current={etape === k ? 'step' : undefined} disabled={rec || occupe || (k === 'finir' && vide)} onClick={() => allerA(k)}><i data-fait={fait && etape !== k}>{fait && etape !== k ? <svg viewBox="0 0 12 12" aria-label="Fait"><path d="m2.5 6.5 2.5 2.5 4.5-5.5" /></svg> : i + 1}</i>{n}</button></li>;
         })}
       </ol>
-      {(rec || (etape === 'voix' && prises.length > 0)) && timeline}
-      {!rec && etape === 'voix' && prises.length > 0 && <div className="outils quatre" role="toolbar" aria-label="Montage">{montage}</div>}
+      {(rec || (etape === 'voix' && prises.length > 0 && !feuille)) && timeline}
+      {vuePistes && montage}
 
-      <div className="panneau simple" key={rec ? 'rec' : etape}>
+      <div className={vuePistes || rec ? 'panneau simple bas' : 'panneau simple'} key={rec ? 'rec' : etape + feuille}>
         {rec ? (
           <p className="souffleur">{projet.paroles.trim() || <span className="petit">Chante ou rappe maintenant. Touche le bouton rouge quand tu as fini.</span>}</p>
         ) : etape === 'instru' ? (
@@ -520,29 +543,49 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             {ecouteAvec}
             {paroles}
           </>
+        ) : etape === 'voix' && feuille ? (
+          <>
+            <div className="tete-reglage">
+              <button className="retour" onClick={() => setFeuille(null)}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4-6 6 6 6" /></svg>Pistes</button>
+              <h2>{feuille === 'piste' ? piste?.nom : feuille === 'paroles' ? 'Mes paroles' : 'Mon casque'}</h2>
+              {feuille === 'piste' && piste && <button className="mini" onClick={() => renommer(piste)}>Renommer</button>}
+            </div>
+            {feuille === 'paroles' ? champParoles : feuille === 'casque' ? ecouteAvec : piste && (
+              <>
+                {piste.type === 'voix' && (
+                  <>
+                    <h3 style={{ marginBottom: 7 }}>Le son de ta voix</h3>
+                    <div className="pads">
+                      {ouverts.map((p) => <button key={p.slug} className="pad" disabled={occupe} aria-pressed={son.preset === p.slug && !mien} onClick={() => appliquerPreset(p.slug)}>{p.nom}</button>)}
+                    </div>
+                    <p className="petit" style={{ marginTop: 6 }}>{getPreset(son.preset).description}.</p>
+                    {fermes > 0 && <button className="lien" style={{ marginTop: 2 }} onClick={() => aller('forfaits')}>{fermes} autres sons avec le forfait Studio</button>}
+                  </>
+                )}
+                <div className="molettes trois">
+                  <Molette nom="Volume" v={piste.volume} min={0} max={1.5} pas={0.01} defaut={piste.type === 'instru' ? 0.8 : 1} affiche={pct(piste.volume)} onChange={(volume) => majPiste(piste.id, { volume })} />
+                  {piste.type === 'voix' && <Molette nom="Effets" v={son.effets} min={0} max={1.5} pas={0.05} defaut={1} affiche={pct(son.effets)} onChange={(effets) => regle({ effets })} />}
+                </div>
+                <div className="pads deux">
+                  {piste.type === 'instru' ? <button className="pad" onClick={() => allerA('instru')}>Changer d’instru</button> : <button className="pad" disabled={occupe} onClick={() => { const c = piste.clips.at(-1); setFeuille(null); enregistrer(c ? { de: c.debut, refait: { piste: piste.id, clip: c.id } } : { de: 0 }); }}>Refaire la prise</button>}
+                  <button className="pad" onClick={() => { supprimer(piste); setFeuille(null); }}>Supprimer la piste</button>
+                </div>
+              </>
+            )}
+          </>
         ) : etape === 'voix' ? (
           <>
-            <div className="rangee entre" style={{ marginBottom: 7 }}>
-              <h3>{prises.length > 1 && voix ? `Son de ${voix.nom}` : 'Choisis le son de ta voix'}</h3>
-              {voix && <button className="mini" onClick={() => renommer(voix)}>Renommer</button>}
-            </div>
-            <div className="pads">
-              {ouverts.map((p) => <button key={p.slug} className="pad" disabled={occupe} aria-pressed={son.preset === p.slug && !mien} onClick={() => appliquerPreset(p.slug)}>{p.nom}</button>)}
-            </div>
-            <p className="petit" style={{ marginTop: 6 }}>{getPreset(son.preset).description}.</p>
-            {fermes > 0 && <button className="lien" style={{ marginTop: 2 }} onClick={() => aller('forfaits')}>{fermes} autres sons avec le forfait Studio</button>}
-            <div className="molettes trois">
-              {derniere && <Molette nom={prises.length > 1 ? derniere.nom : 'Ma voix'} v={derniere.volume} min={0} max={1.5} pas={0.01} defaut={1} affiche={pct(derniere.volume)} onChange={(volume) => majPiste(derniere.id, { volume })} />}
-              {instru && <Molette nom="Instru" v={instru.volume} min={0} max={1.5} pas={0.01} defaut={0.8} affiche={pct(instru.volume)} onChange={(volume) => majPiste(instru.id, { volume })} />}
-              <Molette nom="Effets" v={son.effets} min={0} max={1.5} pas={0.05} defaut={1} affiche={pct(son.effets)} onChange={(effets) => regle({ effets })} />
-            </div>
             <div className="suites">
-              {derniere && <button disabled={occupe} onClick={() => { const c = derniere.clips.at(-1)!; enregistrer({ de: c.debut, refait: { piste: derniere.id, clip: c.id } }); }}>Refaire<small>Remplace cette prise</small></button>}
+              {derniere && <button disabled={occupe} onClick={() => { const c = derniere.clips.at(-1)!; enregistrer({ de: c.debut, refait: { piste: derniere.id, clip: c.id } }); }}>Refaire<small>{prises.length > 1 ? derniere.nom : 'Remplace la prise'}</small></button>}
               <button disabled={occupe} onClick={() => enregistrer({ de: finVoix })}>Continuer<small>Juste après ta voix</small></button>
               <button disabled={occupe} onClick={() => enregistrer({ de: 0 })}>Ajouter<small>Une voix par-dessus</small></button>
             </div>
-            {paroles}
-            <details className="pli"><summary>Mon casque<span>{CASQUES.find(([k]) => k === casque)![1]}</span></summary>{ecouteAvec}</details>
+            <div className="acces">
+              {retours}
+              <button onClick={() => setFeuille('paroles')}>Paroles</button>
+              <button onClick={() => setFeuille('casque')}>Casque</button>
+              <button onClick={() => changerMode(true)}>Mode avancé</button>
+            </div>
           </>
         ) : (
           <>
@@ -557,7 +600,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             <Pub />
           </>
         )}
-        {!rec && <button className="mode" onClick={() => changerMode(true)}>Mode avancé<small>Pistes, effets, montage, master</small></button>}
+        {!rec && !vuePistes && !(feuille && feuille !== 'piste') && <button className="mode" onClick={() => { const ici = feuille === 'piste' && piste; changerMode(true); if (ici) setOnglet('mix'); }}>{feuille === 'piste' ? 'Tous les réglages' : 'Mode avancé'}<small>{feuille === 'piste' ? 'Égaliseur, compresseur, delay, évolution' : 'Pistes, effets, montage, master'}</small></button>}
       </div>
 
       <p className="etat-simple" role="status">{tache || rec ? info : ''}</p>
@@ -570,48 +613,48 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     </>
   );
 
+  const dePiste = !!onglet && !!piste && DE_PISTE.includes(onglet);
+  const ouverte = !rec && !!onglet && onglet !== 'piste' && (dePiste || !DE_PISTE.includes(onglet));
   return (
     <>
-      {(rec || onglet !== 'mix') && (
+      {!ouverte && (
         <>
-      {timeline}
-      <button className="ajout" disabled={rec} aria-pressed={onglet === 'piste'} onClick={() => pisteVide()}>
-        <svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste
-      </button>
-      <div className="outils" role="toolbar" aria-label="Montage">
-        <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
-        <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
-        <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
-        <button disabled={rec || !clip} onClick={doubler}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h10v10H3zM7 13v4h10V7h-4" /></svg>Dupliquer</button>
-        <button disabled={rec || (!clip && !pisteNue)} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
-        <button aria-pressed={aimant} disabled={rec} onClick={() => setAimant(!aimant)}><svg viewBox="0 0 20 20" aria-hidden><path d="M4 3h4v7a2 2 0 0 0 4 0V3h4v7a6 6 0 0 1-12 0zM4 7h4M12 7h4" /></svg>Aimant</button>
-        <button aria-label="Dézoomer" onClick={() => zoomer.current(1 / 1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5" /></svg>Zoom −</button>
-        <button aria-label="Zoomer" onClick={() => zoomer.current(1.6)}><svg viewBox="0 0 20 20" aria-hidden><circle cx="9" cy="9" r="6" /><path d="m14 14 4 4M6.5 9h5M9 6.5v5" /></svg>Zoom +</button>
-      </div>
+          {timeline}
+          {montage}
         </>
       )}
-
-      <div className="transport">
-        <div>
-          <span className="temps" ref={horloge}>0:00.0</span>
-          <button className="tempo" disabled={rec} onClick={() => setOnglet('projet')}>{projet.bpm} BPM, {projet.gamme === 'chromatique' ? 'chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</button>
-        </div>
-        <div className="touches">{touches}</div>
-        <button className="sortir" disabled={vide || rec} onClick={() => setOnglet('sortie')}>Exporter</button>
-      </div>
-      <div className="statut"><p role="status">{info}</p>{clip && !rec && <button className="mini" aria-pressed={onglet === 'clip'} onClick={() => setOnglet('clip')}>Régler ce morceau</button>}{!rec && !clip && <button className="mini" onClick={() => changerMode(false)}>Mode simple</button>}</div>
-
-      {rec ? (
-        <div className="panneau"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans l’onglet Paroles : elles s’affichent ici pendant la prise.</span>}</p></div>
+      {!ouverte && !(onglet === 'piste' && !rec) && (rec ? (
+        <div className="panneau bas"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans « Paroles » : elles s’affichent ici pendant la prise.</span>}</p></div>
       ) : (
-        <>
-          <div className="onglets" role="tablist">
-            {ONGLETS.map(([k, n]) => <button key={k} role="tab" aria-selected={onglet === k} onClick={() => setOnglet(k)}>{n}</button>)}
+        <div className="panneau bas">
+          <div className="acces">
+            {retours}
+            <button onClick={() => setOnglet('instru')}>Instrus</button>
+            <button onClick={() => setOnglet('micro')}>Micro</button>
+            <button onClick={() => setOnglet('paroles')}>Paroles</button>
+            <button onClick={() => changerMode(false)}>Mode simple</button>
           </div>
-          <div className="panneau" role="tabpanel" key={onglet}>
+        </div>
+      ))}
+      {ouverte && (
+        <div className="tete-reglage">
+          <button className="retour" onClick={() => setOnglet(null)}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4-6 6 6 6" /></svg>Pistes</button>
+          {dePiste ? (
+            <select aria-label="Piste réglée" value={piste.id} style={{ color: couleur(piste, projet.pistes.indexOf(piste)) }} onChange={(e) => { const t = projet.pistes.find((x) => x.id === e.target.value)!; setChoisie(t.id); setClipId(null); if (onglet === 'voix' || onglet === 'fx') setOnglet(t.type === 'instru' ? 'fx' : 'voix'); }}>{projet.pistes.map((t) => <option key={t.id} value={t.id}>{t.nom}</option>)}</select>
+          ) : <h2>{TITRES[onglet]}</h2>}
+          {retours}
+        </div>
+      )}
+      {ouverte && dePiste && (
+        <div className="onglets" role="tablist">
+          {([['mix', 'Volume'], [piste.type === 'instru' ? 'fx' : 'voix', 'Effets'], ['evo', 'Évolution']] as const).map(([k, n]) => <button key={k} role="tab" aria-selected={onglet === k} onClick={() => setOnglet(k)}>{n}</button>)}
+        </div>
+      )}
+      {(ouverte || (onglet === 'piste' && !rec)) && (
+          <div className={onglet === 'piste' ? 'panneau bas' : 'panneau'} role="tabpanel" key={onglet}>
             {onglet === 'piste' && (
               <>
-                <h3 style={{ marginBottom: 7 }}>{pisteNue ? `« ${piste.nom} » est prête` : 'Nouvelle piste'}</h3>
+                <div className="rangee entre" style={{ marginBottom: 7 }}><h3>{pisteNue ? `« ${piste.nom} » est prête` : 'Nouvelle piste'}</h3><span className="rangee">{pisteNue && <button className="mini" onClick={() => { supprimer(piste); setOnglet(null); }}>Supprimer</button>}<button className="mini" onClick={() => setOnglet(null)}>Fermer</button></span></div>
                 {pisteNue && <label className="champ" style={{ margin: '0 0 10px' }}>Nom de la piste<input key={piste.id} defaultValue={piste.nom} maxLength={40} enterKeyHint="done" onFocus={(e) => e.target.select()} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} onChange={(e) => { const nom = e.target.value.trim(); if (nom) majPiste(piste.id, { nom }); }} /></label>}
                 <div className="pads deux">
                   <button className="pad" disabled={occupe || etat === 'prepare'} onClick={() => enregistrer()}>Enregistrer dessus</button>
@@ -619,7 +662,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                   <label className="pad">Importer une voix<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'voix'); e.target.value = ''; }} /></label>
                   <label className="pad">Importer un son<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
                 </div>
-                <p className="petit" style={{ marginTop: 8 }}>La prise démarre au trait blanc, et les autres pistes jouent dans ton casque. Ajoute autant de pistes que tu veux. « Effacer » retire celle-ci.</p>
+                <p className="petit" style={{ marginTop: 8 }}>La prise démarre au trait blanc.</p>
               </>
             )}
 
@@ -632,10 +675,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
               </>
             )}
 
-            {onglet === 'voix' && (
+            {onglet === 'micro' && (
               <>
                 <section className="groupe">
-                  <div className="rangee entre"><h3>Casque et micro</h3></div>
                   <div className="pads">
                     {CASQUES.map(([k, n]) => <button key={k} className="pad" aria-pressed={casque === k} onClick={() => mettreCasque(k)}>{n}</button>)}
                   </div>
@@ -662,12 +704,14 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     </>
                   )}
                 </section>
-                <section className="groupe">
-                  {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginBottom: 10 }} disabled={occupe} onClick={() => reglerPiste(voix.id)}>Régler automatiquement</button>}
-                  <div className="rangee entre">
-                    <span className="rangee"><h3>{voix ? voix.nom : 'Prochaine prise'}</h3>{voix && <button className="mini" onClick={() => renommer(voix)}>Renommer</button>}</span>
-                    <select className="mini" aria-label="Style de musique" defaultValue="rap">{GENRES.map((g) => <option key={g.slug} value={g.slug} disabled={!g.disponible}>{g.nom}{g.disponible ? '' : ' (bientôt)'}</option>)}</select>
-                  </div>
+              </>
+            )}
+
+            {onglet === 'voix' && (
+              <>
+                <details className="pli" open>
+                  <summary>Preset<span>{mien?.nom ?? getPreset(son.preset).nom}</span></summary>
+                  <div className="pli-corps">
                   <div className="pads">
                     {PRESETS.map((p) => {
                       const verrou = verrouille(p.slug);
@@ -683,17 +727,24 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     </>
                   )}
                   <p className="petit" style={{ marginTop: 6 }}>{mien ? `Ton preset, sur la base de ${getPreset(son.preset).nom}` : getPreset(son.preset).description}.</p>
-                </section>
-                <section className="groupe">
+                  {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginTop: 10 }} disabled={occupe} onClick={() => reglerPiste(voix.id)}>Régler automatiquement</button>}
+                  </div>
+                </details>
+                <details className="pli">
+                  <summary>Réglages détaillés<span>{retouche ? 'Modifiés' : 'D’origine'}</span></summary>
+                  <div className="pli-corps">
                   <div className="rangee entre">
-                    <h3>Modifier {mien?.nom ?? getPreset(son.preset).nom}</h3>
+                    <span className="petit">À partir de {mien?.nom ?? getPreset(son.preset).nom}</span>
                     {retouche && !mien && <button className="mini" onClick={() => regle({ reglages: undefined })}>Réinitialiser</button>}
                     {mien && <button className="mini" onClick={() => { if (confirm(`Supprimer ton preset « ${mien.nom} » ? Tes pistes gardent leur son.`)) garderMiens(miens.filter((m) => m !== mien)); }}>Supprimer</button>}
                   </div>
                   <Rack base={base} evolutions={voix?.evolutions} ouvrir={(k) => voix && ouvrirEvo(voix.id, k)} reglages={son.reglages} rayon={rayon} choisir={setRayon} onChange={(reglages) => regle({ reglages })} />
                   {!mien && <button className="bouton clair plein" style={{ marginTop: 6 }} onClick={enregistrerPreset}>Enregistrer dans mes presets</button>}
-                </section>
-                <section className="groupe">
+                  </div>
+                </details>
+                <details className="pli">
+                  <summary>Nettoyage<span>{propre.actif ? 'Activé' : 'Coupé'}</span></summary>
+                  <div className="pli-corps">
                   <Bascule nom="Nettoyage de la voix" on={propre.actif} onChange={(actif) => regle({ propre: { ...propre, actif } })} />
                   {propre.actif && (
                     <>
@@ -707,8 +758,11 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                       <label className="reglage">Volume<span className="petit">Égalise les phrases faibles et fortes</span><button className="bascule" role="switch" aria-checked={propre.niveau} aria-label="Volume régulier" onClick={() => regle({ propre: { ...propre, niveau: !propre.niveau } })} /></label>
                     </>
                   )}
-                </section>
-                <section className="groupe">
+                  </div>
+                </details>
+                <details className="pli">
+                  <summary>AutoPitch<span>{son.autopitch.actif ? 'Activé' : 'Coupé'}</span></summary>
+                  <div className="pli-corps">
                   <Bascule nom="AutoPitch" on={son.autopitch.actif} onChange={(actif) => regle({ autopitch: { ...son.autopitch, actif } })} />
                   {son.autopitch.actif && (
                     <>
@@ -718,54 +772,39 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                       </div>
                     </>
                   )}
-                </section>
+                  </div>
+                </details>
               </>
             )}
 
-            {onglet === 'mix' && (
-              <div className="console">
-                <div className="rangee entre">
-                  <span className="petit">{projet.pistes.length ? 'Glisse sur une molette pour la tourner. Double appui : valeur d’origine.' : 'Tes pistes apparaîtront ici avec leurs molettes.'}</span>
-                  <span className="rangee">
-                    <button className="mini" disabled={!histo().avant.length} onClick={() => voyager('avant')}>Annuler</button>
-                    <button className="mini" disabled={!histo().apres.length} onClick={() => voyager('apres')}>Rétablir</button>
-                  </span>
-                </div>
-                {projet.pistes.map((t, i) => {
-                  const instru = t.type === 'instru', b = instru ? NEUTRE : getPreset(t.preset), r = valeursDe(b, t.reglages), d = reglagesDe(b), ouverte = t.id === choisie;
-                  return (
-                    <section key={t.id} className="tranche" data-ouverte={ouverte} data-muet={t.muet} style={{ '--c': couleur(t, i) } as React.CSSProperties}>
-                      <div className="tranche-tete">
-                        <button className="tranche-nom" aria-expanded={ouverte} onClick={() => { setChoisie(ouverte ? null : t.id); setClipId(null); }}>{t.nom}<small>{!t.clips.length ? 'Vide' : instru ? t.source ?? 'Instru' : `Preset ${getPreset(t.preset).nom}`}</small></button>
-                        <button className="mini" aria-label={`Tous les réglages, ${t.nom}`} onClick={() => { setChoisie(t.id); setClipId(null); setOnglet(instru ? 'fx' : 'voix'); }}>Son</button>
-                        <button className="ms" aria-label={`Muet, ${t.nom}`} aria-pressed={t.muet} onClick={() => majPiste(t.id, { muet: !t.muet })}>M</button>
-                        <button className="ms" aria-label={`Solo, ${t.nom}`} aria-pressed={t.solo} onClick={() => majPiste(t.id, { solo: !t.solo })}>S</button>
+            {onglet === 'mix' && piste && (() => {
+              const t = piste, inst = t.type === 'instru', b = inst ? NEUTRE : getPreset(t.preset), v = valeursDe(b, t.reglages), d = reglagesDe(b);
+              return (
+                <>
+                  <div className="molettes">
+                    <Molette nom="Volume" evolue={t.evolutions?.volume?.length ? () => ouvrirEvo(t.id, 'volume') : undefined} v={t.volume} min={0} max={1.5} pas={0.01} defaut={inst ? 0.8 : 1} affiche={pct(t.volume)} onChange={(volume) => majPiste(t.id, { volume })} />
+                    <Molette nom="Balance" evolue={t.evolutions?.pan?.length ? () => ouvrirEvo(t.id, 'pan') : undefined} v={t.pan} min={-1} max={1} pas={0.05} defaut={0} affiche={cote(t.pan)} onChange={(pan) => majPiste(t.id, { pan })} />
+                    {(inst ? TONS : RAPIDES).map((m) => <MoletteDe key={m.cle} m={m} evolutions={t.evolutions} ouvrir={(k) => ouvrirEvo(t.id, k)} v={v[m.cle]} defaut={d[m.cle]} onChange={(x) => majPiste(t.id, { reglages: retoucher(b, t.reglages, m.cle, x) })} />)}
+                  </div>
+                  <div className="pads deux" style={{ marginTop: 14 }}>
+                    <button className="pad" aria-pressed={t.muet} onClick={() => majPiste(t.id, { muet: !t.muet })}>Couper le son</button>
+                    <button className="pad" aria-pressed={t.solo} onClick={() => majPiste(t.id, { solo: !t.solo })}>Écouter seule</button>
+                  </div>
+                  {t.clips.length > 0 && (
+                    <section className="groupe">
+                      <h3 style={{ marginBottom: 7 }}>Recaler la piste</h3>
+                      <div className="pas" role="group" aria-label={`Caler ${t.nom}`}>
+                        {([[-60 / projet.bpm, '− 1 temps'], [-0.01, '− 10 ms'], [0.01, '+ 10 ms'], [60 / projet.bpm, '+ 1 temps']] as const).map(([x, n]) => <button key={n} onClick={() => caler(x)}>{n}</button>)}
                       </div>
-                      <div className="molettes six">
-                        <Molette nom="Volume" aria={`Volume, ${t.nom}`} evolue={t.evolutions?.volume?.length ? () => ouvrirEvo(t.id, 'volume') : undefined} v={t.volume} min={0} max={1.5} pas={0.01} defaut={t.type === 'instru' ? 0.8 : 1} affiche={pct(t.volume)} onChange={(volume) => majPiste(t.id, { volume })} />
-                        <Molette nom="Balance" aria={`Balance, ${t.nom}`} evolue={t.evolutions?.pan?.length ? () => ouvrirEvo(t.id, 'pan') : undefined} v={t.pan} min={-1} max={1} pas={0.05} defaut={0} affiche={cote(t.pan)} onChange={(pan) => majPiste(t.id, { pan })} />
-                        {instru && <Molette nom="Place voix" aria={`Place voix, ${t.nom}`} v={t.place ?? 0} min={0} max={6} pas={0.5} defaut={0} affiche={`${String(t.place ?? 0).replace('.', ',')} dB`} onChange={(place) => majPiste(t.id, { place })} />}
-                        {(instru ? TONS : RAPIDES).map((m) => <MoletteDe key={m.cle} m={m} piste={t.nom} evolutions={t.evolutions} ouvrir={(k) => ouvrirEvo(t.id, k)} v={r[m.cle]} defaut={d[m.cle]} onChange={(v) => majPiste(t.id, { reglages: retoucher(b, t.reglages, m.cle, v) })} />)}
-                      </div>
-                      {ouverte && (
-                        <div className="tranche-plus">
-                          {t.clips.length > 0 && (
-                            <div className="pas" role="group" aria-label={`Caler ${t.nom}`}>
-                              {([[-60 / projet.bpm, '− 1 temps'], [-0.01, '− 10 ms'], [0.01, '+ 10 ms'], [60 / projet.bpm, '+ 1 temps']] as const).map(([x, n]) => <button key={n} onClick={() => caler(x)}>{n}</button>)}
-                            </div>
-                          )}
-                          <div className="rangee">
-                            <button className="mini" onClick={() => renommer(t)}>Renommer</button>
-                            <button className="mini" onClick={() => supprimer(t)}>Supprimer la piste</button>
-                          </div>
-                        </div>
-                      )}
                     </section>
-                  );
-                })}
-                <button className="bouton clair plein" onClick={() => pisteVide('mix')}>Ajouter une piste vide</button>
-              </div>
-            )}
+                  )}
+                  <div className="pads deux groupe">
+                    <button className="pad" onClick={() => renommer(t)}>Renommer</button>
+                    <button className="pad" onClick={() => { supprimer(t); setOnglet(null); }}>Supprimer la piste</button>
+                  </div>
+                </>
+              );
+            })()}
 
             {onglet === 'clip' && (clip && piste ? (
               <>
@@ -803,7 +842,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
             {onglet === 'evo' && (projet.pistes.length && duree ? (() => {
               const t = piste ?? voix ?? projet.pistes[0];
-              return <Evolution projet={projet} piste={t} cle={evoCle} duree={duree} onPiste={(id) => { setChoisie(id); setClipId(null); }} onCle={setEvoCle}
+              return <Evolution projet={projet} piste={t} cle={evoCle} duree={duree} onCle={setEvoCle}
                 onChange={(pts, geste) => { const { [evoCle]: _, ...reste } = t.evolutions ?? {}; const e: Evolutions = pts?.length ? { ...reste, [evoCle]: pts } : reste;
                   editer(projetRef.current.pistes.map((x) => (x.id === t.id ? { ...x, evolutions: Object.keys(e).length ? e : undefined } : x)), `evo${t.id}${evoCle}${geste}`); }} />;
             })() : <p className="petit">Ajoute d’abord une instru ou une prise. Tu pourras ensuite faire changer ses réglages au fil du morceau.</p>)}
@@ -885,8 +924,16 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
               </>
             )}
           </div>
-        </>
       )}
+      <p className="etat-simple" role="status">{tache || rec || (casque === 'bluetooth' && !retard) ? info : ''}</p>
+      <div className="transport">
+        <div>
+          <span className="temps" ref={horloge}>0:00.0</span>
+          <button className="tempo" disabled={rec} onClick={() => setOnglet('projet')}>{projet.bpm} BPM, {projet.gamme === 'chromatique' ? 'chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</button>
+        </div>
+        <div className="touches">{touches}</div>
+        <button className="sortir" disabled={vide || rec} onClick={() => setOnglet('sortie')}>Exporter</button>
+      </div>
     </>
   );
 }

@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   description: 'Pose ta voix sur une instru, applique un preset rap, sors ton morceau et ton clip sans montrer ton visage.',
   appleWebApp: { capable: true, title: 'Cabine', statusBarStyle: 'black-translucent' },
 };
-export const viewport: Viewport = { themeColor: '#2b0f16', width: 'device-width', initialScale: 1, viewportFit: 'cover' };
+export const viewport: Viewport = { themeColor: '#2b0f16', width: 'device-width', initialScale: 1 };
 
 // Les téléphones demandent l'icône et le manifeste sans cookies : tant que le
 // site est protégé, ils seraient refusés et l'ancien logo resterait affiché.

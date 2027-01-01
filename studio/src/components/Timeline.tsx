@@ -5,7 +5,7 @@ import { aimanter, finProjet, niveauClip, rogner } from '@/lib/edition';
 import type { Clip, Project, Track } from '@/lib/project';
 
 const REGLE = 22;
-const RANG = 40;
+const RANG_MIN = 28, RANG_MAX = 54, PIED = 46;
 const COULEURS = ['#f59ab5', '#8fd3b6', '#93b9f0', '#f08a5d', '#c9b6f2', '#e6d36a'];
 export const couleur = (t: Track, i: number) => (t.type === 'instru' ? '#e9d5bf' : COULEURS[i % COULEURS.length]);
 const APPUI = 320; // ms avant qu'un doigt posé attrape un morceau
@@ -41,6 +41,8 @@ export default function Timeline(props: {
   projet: Project; choisie: string | null; clipId: string | null; rec: boolean; cible: string | null; aimant: boolean;
   zoomRef: React.RefObject<(f: number) => void>; onChoisir: (piste: string | null, clip: string | null) => void;
   onPlacer: (pos: number) => void; onClip: (c: Clip) => void;
+  /** Ouvre tous les réglages d'une piste. */ onRegler?: (piste: string) => void;
+  /** Sous la dernière piste. */ children?: React.ReactNode;
 }) {
   const { projet, choisie, rec, cible } = props;
   const cadre = useRef<HTMLDivElement>(null);
@@ -53,13 +55,16 @@ export default function Timeline(props: {
   const [large, setLarge] = useState(300);
   const total = Math.max(20, finProjet(projet) + 4);
   const pps = Math.min(Math.max(ZOOM_MAX, large / total), (large / total) * zoom);
-  const vue = useRef({ pps, total });
-  const ancre = useRef<{ t: number; x: number } | null>(null);
+  const [hauteur, setHauteur] = useState(0);
   const rangs = projet.pistes.length + (enPlus ? 1 : 0);
-  const haut = REGLE + rangs * RANG;
+  // Les rangées rétrécissent pour que toutes les pistes tiennent d'un coup d'œil.
+  const rangH = Math.round(Math.max(RANG_MIN, Math.min(RANG_MAX, (hauteur - REGLE - (props.children ? PIED : 0)) / rangs)));
+  const vue = useRef({ pps, total, rang: rangH });
+  const ancre = useRef<{ t: number; x: number } | null>(null);
+  const haut = REGLE + rangs * rangH;
 
   // Garde le même instant sous les doigts quand l'échelle change.
-  if (vue.current.pps !== pps || vue.current.total !== total) vue.current = { pps, total };
+  if (vue.current.pps !== pps || vue.current.total !== total || vue.current.rang !== rangH) vue.current = { pps, total, rang: rangH };
   useEffect(() => {
     if (ancre.current && defile.current) defile.current.scrollLeft = ancre.current.t * pps - ancre.current.x;
     ancre.current = null;
@@ -78,7 +83,9 @@ export default function Timeline(props: {
   useEffect(() => {
     const o = new ResizeObserver(([e]) => setLarge(Math.max(50, e.contentRect.width)));
     o.observe(defile.current!);
-    return () => o.disconnect();
+    const v = new ResizeObserver(([e]) => setHauteur(e.contentRect.height));
+    v.observe(cadre.current!);
+    return () => { o.disconnect(); v.disconnect(); };
   }, []);
 
   // Une piste ajoutée, choisie ou en cours de prise doit toujours se voir.
@@ -86,10 +93,10 @@ export default function Timeline(props: {
   useEffect(() => {
     const b = cadre.current!;
     if (rang < 0) return;
-    const y = REGLE + rang * RANG;
+    const y = REGLE + rang * rangH;
     if (y < b.scrollTop) b.scrollTop = rang ? y - 8 : 0;
-    else if (y + RANG > b.scrollTop + b.clientHeight) b.scrollTop = y + RANG - b.clientHeight + 8;
-  }, [rang, rangs]);
+    else if (y + rangH > b.scrollTop + b.clientHeight) b.scrollTop = y + rangH - b.clientHeight + 8;
+  }, [rang, rangs, rangH]);
   useEffect(() => {
     const d = defile.current!, k = projet.pistes.flatMap((t) => t.clips).find((x) => x.id === props.clipId);
     if (!k) return;
@@ -107,7 +114,7 @@ export default function Timeline(props: {
 
     const instant = (clientX: number) => (clientX - d.getBoundingClientRect().left + d.scrollLeft) / vue.current.pps;
     const viser = (clientX: number, clientY: number) => {
-      const r = d.getBoundingClientRect(), t = instant(clientX), i = Math.floor((clientY - r.top - REGLE) / RANG);
+      const r = d.getBoundingClientRect(), t = instant(clientX), i = Math.floor((clientY - r.top - REGLE) / vue.current.rang);
       const piste = clientY - r.top < REGLE ? undefined : etat.current.projet.pistes[i];
       // Le dernier dessiné est au-dessus : on cherche depuis la fin.
       const clip = piste && [...piste.clips].reverse().find((x) => t >= x.debut && t <= x.debut + x.duree);
@@ -236,15 +243,15 @@ export default function Timeline(props: {
       }
 
       p.pistes.forEach((t, i) => {
-        const y = REGLE + i * RANG;
-        g.fillStyle = t.id === etat.current.choisie ? '#3a1720' : i % 2 ? '#2b0f16' : '#22090f00'; g.globalAlpha = 0.7; g.fillRect(0, y, W, RANG); g.globalAlpha = 1;
+        const y = REGLE + i * vue.current.rang;
+        g.fillStyle = t.id === etat.current.choisie ? '#3a1720' : i % 2 ? '#2b0f16' : '#22090f00'; g.globalAlpha = 0.7; g.fillRect(0, y, W, vue.current.rang); g.globalAlpha = 1;
         const efface = t.muet || (p.pistes.some((o) => o.solo) && !t.solo);
         for (const brut of t.clips) {
           const tenu = geste && geste.mode !== 'lecture' && geste.origine.id === brut.id;
           const cl = tenu ? (geste as { clip: Clip }).clip : brut;
           const x0 = cl.debut * k - sl, w = cl.duree * k;
           if (x0 > W || x0 + w < 0) continue;
-          const sel = cl.id === clipId, hy = y + 2 - (tenu ? 2 : 0), hh = RANG - 4;
+          const sel = cl.id === clipId, hy = y + 2 - (tenu ? 2 : 0), hh = vue.current.rang - 4;
           g.globalAlpha = efface ? 0.3 : 1;
           g.fillStyle = couleur(t, i);
           g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 5); g.fill();
@@ -279,18 +286,18 @@ export default function Timeline(props: {
       });
       if (!enPrise) p.pistes.forEach((t, i) => {
         if (t.clips.length) return;
-        const sy = REGLE + i * RANG;
+        const sy = REGLE + i * vue.current.rang;
         g.strokeStyle = couleur(t, i); g.globalAlpha = 0.6; g.setLineDash([5, 4]); g.lineWidth = 1;
-        g.beginPath(); g.roundRect(3, sy + 3, W - 8, RANG - 6, 5); g.stroke();
+        g.beginPath(); g.roundRect(3, sy + 3, W - 8, vue.current.rang - 6, 5); g.stroke();
         g.setLineDash([]); g.globalAlpha = 1;
-        g.fillStyle = '#d8b3ae'; g.fillText('Vide, prête à enregistrer', 14, sy + 24);
+        g.fillStyle = '#d8b3ae'; g.fillText('Vide, prête à enregistrer', 14, sy + vue.current.rang / 2 + 4);
       });
       const ici = p.pistes.findIndex((t) => t.id === etat.current.cible);
-      const y = REGLE + (ici < 0 ? p.pistes.length : ici) * RANG;
+      const y = REGLE + (ici < 0 ? p.pistes.length : ici) * vue.current.rang;
       if (enPrise) {
         g.fillStyle = '#ff4b33';
-        for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (RANG - 12)); g.fillRect(t * k - sl, y + (RANG - h) / 2, 2, h); }
-      } else if (!p.pistes.length) { g.fillStyle = '#d8b3ae'; g.fillText('Ta première piste arrive ici', 12, y + 24); }
+        for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (vue.current.rang - 12)); g.fillRect(t * k - sl, y + (vue.current.rang - h) / 2, 2, h); }
+      } else if (!p.pistes.length) { g.fillStyle = '#d8b3ae'; g.fillText('Ta première piste arrive ici', 12, y + vue.current.rang / 2 + 4); }
       g.fillStyle = '#fbeee2';
       g.fillRect(xt - 1, 0, 2, H);
       g.beginPath(); g.moveTo(xt - 6, 0); g.lineTo(xt + 6, 0); g.lineTo(xt, 9); g.fill();
@@ -324,11 +331,14 @@ export default function Timeline(props: {
 
   return (
     <div className="tl" ref={cadre}>
-      <div className="tl-noms">
+      <div className="tl-noms" data-serre={rangH < 36} style={{ '--rang': `${rangH}px` } as React.CSSProperties}>
         {projet.pistes.map((t, i) => (
-          <button key={t.id} className="piste-nom" style={{ '--c': couleur(t, i) } as React.CSSProperties} data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
+          <div key={t.id} className="piste-ligne" data-choisie={t.id === choisie} style={{ '--c': couleur(t, i) } as React.CSSProperties}>
+          <button className="piste-nom" data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
             <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? t.source ?? 'Instru' : 'Voix'}</small></span>
           </button>
+          {props.onRegler && !rec && <button className="piste-regler" aria-label={`Réglages, ${t.nom}`} onClick={() => props.onRegler!(t.id)}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 6h7M14 6h3M3 14h3M10 14h7" /><circle cx="12" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg></button>}
+          </div>
         ))}
         {enPlus && <div className="piste-nom" style={{ '--c': rec ? '#ff4b33' : '#50232e' } as React.CSSProperties}><i /><span>{rec ? 'Prise' : 'Piste 1'}</span></div>}
       </div>
@@ -336,6 +346,7 @@ export default function Timeline(props: {
         <canvas ref={toile} style={{ width: large, height: haut }} role="img" aria-label="Morceaux sur la timeline. Appui long pour déplacer." />
         <div style={{ width: total * pps, height: 0 }} />
       </div>
+      {props.children && <div className="tl-pied">{props.children}</div>}
     </div>
   );
 }
