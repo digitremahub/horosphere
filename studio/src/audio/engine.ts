@@ -2,6 +2,7 @@ import { NEUTRE, getMastering, getPreset, regler } from '../lib/presets.ts';
 import { PAS_EVO, pourEvoluer, suivre } from '../lib/evolution.ts';
 import { finProjet, niveauClip } from '../lib/edition.ts';
 import type { Clip, Project, Track } from '../lib/project.ts';
+import { garderVoix, lireVoix } from './cache.ts';
 import { doser, presence, type Balance } from './balance.ts';
 import { RETARD_MASTER, RETARD_PISTE, chaineMaster, chaineVoix, creux, type Evolue } from './chain.ts';
 import { FORCES, lufs, type Bilan } from './mastering.ts';
@@ -53,6 +54,8 @@ async function en48k(b: AudioBuffer): Promise<Float32Array> {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
+/** Nombre de pistes jouées en direct pendant une prise. */
+const DIRECT_MAX = 4;
 const PAS_ESQUIVE = 0.02;
 /** Courbe de volume de l'instru, de `de` à la fin : elle s'efface quand une voix parle. */
 function esquive(p: Project, bufs: Map<string, AudioBuffer>[], db: number, de: number, niveau: (t: Track) => number): Float32Array | null {
@@ -104,6 +107,8 @@ export class Engine {
   entree?: AnalyserNode;
   /** Un casque Bluetooth était branché à la dernière ouverture du micro. */
   casqueSansFil = false;
+  private prefere?: string;
+  private mesure?: { cle: string; m: { lufs: number; presence: number } };
   private t0 = 0;
   private p0 = 0;
   joue = false;
@@ -166,10 +171,10 @@ export class Engine {
   }
 
   /** Allège la mémoire pendant la prise. L'instru reste : la relire ferait un pic bien plus haut. */
-  private async vider() {
-    // Les voix nettoyées sont longues à refaire : on les garde jusqu'à 60 Mo.
+  private async vider(voix: boolean) {
+    // Déjà dans le fond mixé : on ne garde que 60 Mo de voix nettoyées.
     let place = 15e6;
-    for (const [k, b] of this.corriges) if ((place -= (await b.catch(() => null))?.length ?? 0) < 0) this.corriges.delete(k);
+    if (voix) for (const [k, b] of this.corriges) if ((place -= (await b.catch(() => null))?.length ?? 0) < 0) this.corriges.delete(k);
     this.dernier = undefined;
     if (!this.attente.size) { this.worker?.terminate(); this.worker = undefined; }
   }
@@ -221,15 +226,30 @@ export class Engine {
     if (!r) {
       for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
       // Une prise à la fois : plusieurs copies en même temps font déborder la mémoire.
-      r = (this.file = this.file.catch(() => {}).then(async () => this.traiter(audioId, await en48k(await this.brut(audioId)), 48000, o)).then((y) => {
+      r = (this.file = this.file.catch(() => {}).then(async () => {
+        const pret = await lireVoix(audioId, cle);
+        if (pret) return pret;
+        const y = await this.traiter(audioId, await en48k(await this.brut(audioId)), 48000, o);
+        await garderVoix(audioId, cle, y);
+        return y;
+      }).then((y) => {
         const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: 48000 });
         b.copyToChannel(y as Float32Array<ArrayBuffer>, 0);
+        liberer(y);
         return b;
       })) as Promise<AudioBuffer>;
       this.corriges.set(cle, r);
       r.catch(() => this.corriges.delete(cle));
     }
     return r;
+  }
+
+  /** Charge et nettoie tout d'avance, pour que lecture et prise partent à l'appui. */
+  async prechauffer(p: Project, encore: () => boolean) {
+    for (const t of p.pistes) {
+      if (this.enPrise || !encore()) return;
+      await this.buffers(t, p);
+    }
   }
 
   private niveau(t: Track, p: Project) {
@@ -330,7 +350,7 @@ export class Engine {
       this.sources = [s];
     }
     for (let i = 0; i < decompte; i++) {
-      const o = ctx.createOscillator(), g = ctx.createGain(), t = debut + i * noire;
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = debut + i * noire + (fond === undefined ? RETARD_PISTE + RETARD_MASTER : 0);
       o.frequency.value = i === 0 ? 1500 : 1000;
       g.gain.setValueAtTime(0.35, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
@@ -379,7 +399,8 @@ export class Engine {
     const ouvrir = (deviceId?: string) => navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: appel, noiseSuppression: appel, autoGainControl: false, sampleRate: 48000, ...{ voiceIsolation: appel }, ...(deviceId ? { deviceId: { exact: deviceId } } : {}) },
     });
-    let stream = await ouvrir();
+    // Le bon micro trouvé la dernière fois s'ouvre directement, sans détour par celui du casque.
+    let stream = casque === 'bluetooth' && this.prefere ? await ouvrir(this.prefere).catch(() => ouvrir()) : await ouvrir();
     const piste = () => stream.getAudioTracks()[0];
     const lire = () => decrire({ deviceId: piste().getSettings().deviceId ?? '', label: piste().label });
     let micro = lire();
@@ -393,6 +414,7 @@ export class Engine {
         stream.getTracks().forEach((t) => t.stop());
         try { stream = await ouvrir(autre.id); } catch { stream = await ouvrir(); }
         micro = lire();
+        if (micro.id === autre.id) this.prefere = autre.id;
         await new Promise((res) => setTimeout(res, 400)); // le casque repasse en qualité musique
       }
     } catch (e) { stream.getTracks().forEach((t) => t.stop()); throw e; }
@@ -422,22 +444,26 @@ export class Engine {
 
   private async demarrer(p: Project, de: number, casque: Casque, decalage: number, retard?: number) {
     await this.contexte();
-    // Pendant la prise, le téléphone ne joue qu'un fichier déjà mixé : les
-    // effets calculés en direct pouvaient créer des micro-coupures.
-    const fond = p.pistes.length && finProjet(p) > de ? await this.rendre(p, de) : null;
-    await this.vider();
+    // Peu de pistes : on joue en direct, la prise part tout de suite. Au-delà,
+    // le téléphone ne joue qu'un fichier déjà mixé, pour éviter les micro-coupures.
+    const vide = !p.pistes.length || finProjet(p) <= de, direct = !vide && p.pistes.filter((t) => t.clips.length).length <= DIRECT_MAX;
+    const mixer = vide || direct ? Promise.resolve(null) : this.rendre(p, de);
+    mixer.catch(() => {});
     const { stream, micro } = await this.ouvrirMicro(casque);
     try {
+      const fond = await mixer;
+      await this.vider(!direct);
       const { ctx, src, node, morceaux, fin } = await this.capter(stream);
       this.entree = ctx.createAnalyser();
       this.entree.fftSize = 512;
       src.connect(this.entree);
       // Le fond mixé contient le retard des effets : on le saute, pour chanter pile sur le temps.
-      const ok = await this.jouer(p, de, 4, fond, fond ? RETARD_PISTE + RETARD_MASTER : 0);
+      const ok = await this.jouer(p, de, 4, direct ? undefined : fond, fond ? RETARD_PISTE + RETARD_MASTER : 0);
       if (!ok) throw new Error('Enregistrement annulé.');
       const annonce = ctx.outputLatency || ctx.baseLatency || 0;
       // Beaucoup de téléphones n'annoncent pas le retard du Bluetooth.
       const r = { stream, node, src, morceaux, fin, depart: this.t0, micro, casque, fond, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce), fermer: () => Promise.resolve() as Promise<unknown> };
+      if (direct) r.retard += RETARD_PISTE + RETARD_MASTER; // les effets en direct retardent l'instru d'autant
       this.rec = r;
       r.fermer = this.proteger(ctx, { de, depart: r.depart, retard: r.retard, decalage, sampleRate: ctx.sampleRate }, morceaux);
       this.surveiller(stream);
@@ -601,7 +627,11 @@ export class Engine {
       return m;
     };
     const v = await mesurer([{ ...voix, evolutions: undefined, volume: 1, muet: false, solo: false }], de, fin - de);
-    const i = await mesurer(instrus.map((t) => ({ ...t, solo: false, place: autres.length ? t.place : 0 })), 0, Infinity);
+    const fonds = instrus.map((t) => ({ ...t, solo: false, place: autres.length ? t.place : 0 }));
+    // L'instru change rarement : la remesurer à chaque prise coûtait du temps et de la mémoire.
+    const cle = JSON.stringify([p.bpm, fonds.map(({ nom: _, ...t }) => t)]);
+    if (this.mesure?.cle !== cle) this.mesure = { cle, m: await mesurer(fonds, 0, Infinity) };
+    const i = this.mesure.m;
     if (v.lufs < -60 || i.lufs < -60) return null;
     const double = ['adlibs', 'doubles'].includes(voix.preset) || autres.some((t) => !t.muet && sous(t) > (fin - de) * 0.5);
     return doser(v, i, { double, premiere: !autres.length });

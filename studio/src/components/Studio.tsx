@@ -131,6 +131,13 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     return () => clearTimeout(t);
   }, [signature, dire]);
 
+  // Tout se prépare pendant que l'écran est au repos : l'appui sur Lire ou Rec est immédiat.
+  useEffect(() => {
+    let encore = true;
+    const t = setTimeout(() => { if (etatRef.current === 'arret') engine.prechauffer(projetRef.current, () => encore).catch(() => {}); }, 400);
+    return () => { encore = false; clearTimeout(t); };
+  }, [signature]);
+
   useEffect(() => {
     let raf = 0;
     const boucle = () => {

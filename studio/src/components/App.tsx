@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
-import { connaitre, listerProjets, sauverProjet } from '@/audio/store';
+import { connaitre, listerProjets, sauverProjet, trierCache } from '@/audio/store';
 import { BEATS } from '@/audio/beats';
 import { numeroterInstrus } from '@/lib/edition';
 import { PLANS } from '@/lib/plans';
@@ -47,6 +47,7 @@ export default function App() {
       setCourant(p[0].id);
     }, (e) => dire(message(e)));
     navigator.storage?.persist?.();
+    trierCache().catch(() => {});
     const retour = new URLSearchParams(location.search).get('paiement');
     if (retour) {
       history.replaceState(null, '', '/');

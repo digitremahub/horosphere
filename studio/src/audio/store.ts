@@ -1,3 +1,4 @@
+import { trierVoix } from './cache.ts';
 import { fusionner } from '../lib/edition.ts';
 import { uid, type Project, type Track } from '../lib/project.ts';
 
@@ -64,6 +65,9 @@ export async function prisesPerdues(): Promise<string[]> {
   localStorage.setItem('cabine.stereos', JSON.stringify(stereos));
   return voix;
 }
+
+/** Efface les voix nettoyées dont la prise n'existe plus. */
+export const trierCache = async () => trierVoix(new Set(await run<string[]>('audio', 'readonly', (x) => x.getAllKeys())));
 
 /** Version de chaque projet que cet onglet connaît. */
 const connus = new Map<string, number>();
