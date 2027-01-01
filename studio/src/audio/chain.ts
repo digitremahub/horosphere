@@ -120,6 +120,9 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   return { entree: nodes[0], sortie };
 }
 
+/** Creux dans l'instru, là où se comprennent les mots. */
+export const creux = (ctx: BaseAudioContext, db: number) => filtre(ctx, 'peaking', 2800, -db, 0.7);
+
 export function chaineMaster(ctx: BaseAudioContext, m: Mastering) {
   const grave = filtre(ctx, 'lowshelf', 110, m.grave);
   const aigu = filtre(ctx, 'highshelf', 8000, m.aigu);

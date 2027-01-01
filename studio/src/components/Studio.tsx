@@ -78,7 +78,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   useEffect(() => { engine.reglerNiveaux(projet); }, [projet]);
 
   // Changer le son pendant la lecture la relance au même endroit.
-  const signature = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch, t.propre, t.reglages])]);
+  const signature = JSON.stringify([projet.bpm, projet.tonique, projet.gamme, projet.mastering, projet.pistes.map((t) => [t.id, t.clips, t.preset, t.effets, t.autopitch, t.propre, t.reglages, t.place])]);
   const sonAvant = useRef(signature);
   useEffect(() => {
     if (sonAvant.current === signature) return;
@@ -222,7 +222,25 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
     const fini = poserVoix(t, projetRef.current.pistes.find((x) => x.id === cible && !x.clips.length));
-    await engine.buffers(fini, projet);
+    await regler(fini.id);
+    // On réécoute tout de suite le résultat, depuis le début de la prise.
+    setEcoute(null);
+    if (await engine.jouer(projetRef.current, depart.current)) setEtat('joue');
+  });
+  /** Dose la voix et l'instru. Rend faux si rien à doser (pas d'instru sous la voix). */
+  const regler = async (id: string) => {
+    setTache('Réglage de ta voix');
+    // Laisse React enregistrer la piste qu'on vient de poser.
+    await new Promise((res) => setTimeout(res, 30));
+    const b = await engine.equilibrer(projetRef.current, id);
+    if (!b) { const t = projetRef.current.pistes.find((x) => x.id === id); if (t) await engine.buffers(t, projetRef.current); return false; }
+    editer(projetRef.current.pistes.map((t) => (t.id === id ? { ...t, volume: b.voix }
+      : t.type === 'instru' ? { ...t, volume: Math.round(t.volume * b.instru * 100) / 100, place: b.place ?? t.place } : t)));
+    return true;
+  };
+  const reglerPiste = (id: string) => essayer('Réglage de ta voix', async () => {
+    if (!(await regler(id))) return dire('Il faut une instru sous cette voix pour régler leur équilibre.');
+    dire('Voix réglée devant l’instru. « Annuler » revient en arrière.');
   });
   const reglerRetard = () => essayer('Écoute des bips, ne bouge pas', async () => {
     setEtat('arret');
@@ -277,7 +295,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (etat === 'joue' && ecoute === v) { engine.arreter(); setEcoute(null); return setEtat('arret'); }
     const pos = engine.position >= duree ? 0 : engine.position;
     try {
-      const ok = v === 'avant' ? await engine.jouer(projet, pos) : await engine.jouer(projet, pos, 0, (await engine.masteriser(projet)).son, pos);
+      const ok = v === 'avant' ? await engine.jouer({ ...projet, mastering: 'naturel' }, pos) : await engine.jouer(projet, pos, 0, (await engine.masteriser(projet)).son, pos);
       if (ok) { setEcoute(v); setEtat('joue'); }
     } catch (e) { dire(message(e)); }
   };
@@ -402,6 +420,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                   {bilan && <p className="petit" style={{ marginTop: 8 }}>{bilan}.</p>}
                 </section>
                 <section className="groupe">
+                  {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginBottom: 10 }} disabled={occupe} onClick={() => reglerPiste(voix.id)}>Régler automatiquement</button>}
                   <div className="rangee entre">
                     <h3>{voix ? voix.nom : 'Prochaine prise'}</h3>
                     <select className="mini" aria-label="Style de musique" defaultValue="rap">{GENRES.map((g) => <option key={g.slug} value={g.slug} disabled={!g.disponible}>{g.nom}{g.disponible ? '' : ' (bientôt)'}</option>)}</select>
@@ -438,6 +457,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                   <Bascule nom="Nettoyage de la voix" on={propre.actif} onChange={(actif) => regle({ propre: { ...propre, actif } })} />
                   {propre.actif && (
                     <>
+                      <Reglage nom="Netteté" v={propre.nettete ?? 0} min={0} max={1} pas={0.05} affiche={pct(propre.nettete ?? 0)} onChange={(nettete) => regle({ propre: { ...propre, nettete } })} />
                       <Reglage nom="Anti-bruit" v={propre.bruit} min={0} max={1} pas={0.05} affiche={pct(propre.bruit)} onChange={(bruit) => regle({ propre: { ...propre, bruit } })} />
                       <Reglage nom="Anti « s »" v={propre.sifflantes} min={0} max={1} pas={0.05} affiche={pct(propre.sifflantes)} onChange={(sifflantes) => regle({ propre: { ...propre, sifflantes } })} />
                       <Reglage nom="Anti-écho" v={propre.piece ?? 0} min={0} max={1} pas={0.05} affiche={pct(propre.piece ?? 0)} onChange={(piece) => regle({ propre: { ...propre, piece } })} />
@@ -479,6 +499,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                         <button className="mini" onClick={() => supprimer(piste)}>Supprimer</button>
                       </span>
                     </div>
+                    {piste.type === 'instru' && <Reglage nom="Place voix" v={piste.place ?? 0} min={0} max={6} pas={0.5} affiche={`${String(piste.place ?? 0).replace('.', ',')} dB`} onChange={(place) => majPiste(piste.id, { place })} />}
                     <Reglage nom="Balance" v={piste.pan} min={-1} max={1} pas={0.05} affiche={Math.abs(piste.pan) < 0.03 ? 'centre' : `${Math.round(Math.abs(piste.pan) * 100)} ${piste.pan < 0 ? 'G' : 'D'}`} onChange={(pan) => majPiste(piste.id, { pan })} />
                     <p className="petit" style={{ margin: '6px 0 5px' }}>{clip && piste.clips.length > 1 ? 'Caler ce morceau' : 'Caler la piste'}</p>
                     <div className="pas">

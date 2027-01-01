@@ -4,8 +4,8 @@
 
 import type { Voix } from './rnnoise.ts';
 
-export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean; /** Écho de la pièce. */ piece?: number; /** Timbre ramené vers une voix de studio. */ timbre?: number };
-export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true, piece: 0.5, timbre: 0.6 };
+export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean; /** Écho de la pièce. */ piece?: number; /** Timbre ramené vers une voix de studio. */ timbre?: number; /** Voix nette : moins de flou dans les bas-médiums, mots et aigus devant. */ nettete?: number };
+export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true, piece: 0.5, timbre: 0.6, nettete: 0.5 };
 
 export function creerFFT(n: number) {
   const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2), rev = new Uint16Array(n);
@@ -95,6 +95,10 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
   const out = new Float32Array(x.length);
   const gain = new Float32Array(M), lisse = new Float32Array(M), avant = new Float32Array(M);
   const plancher = o.bruit > 0 ? 10 ** (-(6 + 22 * o.bruit) / 20) : 1;
+  // Pendant les mots, la voix masque déjà le bruit : filtrer moins garde les
+  // consonnes et les aigus. Le silence, lui, est vidé à fond.
+  const plancherVoix = o.bruit > 0 ? 10 ** (-(4 + 11 * o.bruit) / 20) : 1;
+  const douceur = (1.2 + 1.8 * o.bruit) / (1 + 0.6 * o.bruit);
   const bin = (f: number) => Math.min(M - 1, Math.round((f * N) / sr));
   const b500 = bin(500), b4k = bin(4000), b5k = bin(5000), b11k = bin(11000);
   let gs = 1;
@@ -105,13 +109,15 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
   for (let t = 0; t < trames; t++) {
     charger(t); fft(re, im);
     let medium = 1e-9, haut = 0;
+    const parle = porte ? porte[Math.min(porte.length - 1, Math.max(0, Math.floor((t * pas) / PAS_V)))] ?? 0 : 0;
+    const sol = plancher + (plancherVoix - plancher) * parle, sens = 1 + (douceur - 1) * parle;
     for (let b = 0; b < M; b++) {
       const p = re[b] * re[b] + im[b] * im[b];
       if (plancher < 1) {
-        const post = p / bruit[b];
+        const post = (p / bruit[b]) * sens;
         // Estimation amortie dans le temps : évite le « bruit musical » (gazouillis).
         const xi = 0.9 * avant[b] + 0.1 * Math.max(0, post - 1);
-        const g = Math.max(plancher, Math.max(xi, (post - 4) * 0.5) / (1 + Math.max(xi, (post - 4) * 0.5)));
+        const g = Math.max(sol, Math.max(xi, (post - 4) * 0.5) / (1 + Math.max(xi, (post - 4) * 0.5)));
         avant[b] = g * g * post;
         gain[b] = g;
       } else gain[b] = 1;
@@ -138,7 +144,8 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
     for (let i = Math.max(0, -d); i < N && d + i < out.length; i++) out[d + i] += (re[i] * fen[i]) / N;
   }
 
-  if (o.timbre) equilibrer(out, sr, o.timbre, porte);
+  if (o.timbre || o.nettete) equilibrer(out, sr, o.timbre ?? 0, porte, o.nettete);
+  if (o.nettete) { aviver(out, sr, o.nettete, porte); adoucir(out, sr, porte); }
   if (o.niveau) egaliser(out, sr, porte);
   if (porte) {
     const sol = (1 - o.bruit) ** 4;
@@ -210,8 +217,12 @@ export function dureeEcho(x: Float32Array, sr: number, porte: Float32Array | nul
 const TIERS = [100, 125, 160, 200, 250, 315, 400, 500, 630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000];
 const VOIX = [54.4, 57.7, 56.8, 60.2, 60.3, 59, 62.1, 62.1, 60.5, 56.8, 53.7, 53, 52, 48.7, 48.1, 46.8, 45.6, 44.5, 44.3, 43.7, 43.4, 41.3, 40.7];
 
+// Ce qu'un mix de rap ajoute à une voix naturelle : bas-médiums allégés,
+// attaque des mots et brillance. En dB, à netteté maximale.
+const NET = [0, 0, 0, -3, -5, -5, -4, -3, -2, -1, 0, 1, 2, 3.5, 5, 6, 6, 6, 6, 7, 8, 8, 8];
+
 /** Corrections en dB par tiers d'octave, bornées et lissées. */
-export function courbeTimbre(x: Float32Array, sr: number, force: number, porte: Float32Array | null): Float32Array {
+export function courbeTimbre(x: Float32Array, sr: number, force: number, porte: Float32Array | null, nettete = 0): Float32Array {
   const N = 2048, fft = creerFFT(N), re = new Float32Array(N), im = new Float32Array(N), P = new Float64Array(N / 2);
   const cadres: number[] = [], e: number[] = [];
   for (let d = 0; d + N < x.length; d += N) { let s = 0; for (let i = d; i < d + N; i += 2) s += x[i] * x[i]; cadres.push(d); e.push(s); }
@@ -240,13 +251,52 @@ export function courbeTimbre(x: Float32Array, sr: number, force: number, porte: 
     let s = 0, p = 0;
     for (let j = Math.max(0, i - 3); j <= Math.min(c.length - 1, i + 3); j++) { const w = 4 - Math.abs(i - j); s += brut[j] * w; p += w; }
     // Plus de 25 dB de manque : le micro ne capte rien là, monter n'amènerait que du souffle.
-    c[i] = brut[i] > 25 ? 0 : Math.max(-6, Math.min(TIERS[i] < 200 ? 3 : 6, (s / p) * force));
+    c[i] = brut[i] > 25 ? 0 : Math.max(-6, Math.min(TIERS[i] < 200 ? 3 : 6, (s / p) * force)) + NET[i] * nettete;
   }
   return c;
 }
 
-function equilibrer(x: Float32Array, sr: number, force: number, porte: Float32Array | null) {
-  const c = courbeTimbre(x, sr, force, porte);
+function passeHaut(x: Float32Array, sr: number, f: number, fois = 1) {
+  const w = (2 * Math.PI * f) / sr, c = Math.cos(w), al = Math.sin(w) / 1.414, a0 = 1 + al;
+  const b0 = (1 + c) / 2 / a0, a1 = (-2 * c) / a0, a2 = (1 - al) / a0, y = x.slice();
+  for (let k = 0; k < fois; k++) {
+    let z1 = 0, z2 = 0;
+    for (let i = 0; i < y.length; i++) { const v = y[i], o = b0 * v + z1; z1 = -2 * b0 * v - a1 * o + z2; z2 = b0 * v - a2 * o; y[i] = o; }
+  }
+  return y;
+}
+const parleA = (porte: Float32Array | null, i: number) => (porte ? porte[Math.min(porte.length - 1, Math.floor(i / PAS_V))] ?? 0 : 1);
+function efficace(x: Float32Array, porte: Float32Array | null) {
+  let s = 1e-12, n = 1;
+  for (let i = 0; i < x.length; i += 2) if (parleA(porte, i) > 0.5) { s += x[i] * x[i]; n++; }
+  return Math.sqrt(s / n);
+}
+
+/** Recrée des aigus à partir des médiums quand le micro n'en a pas capté
+ *  (Bluetooth, mode appel, micro bouché). Ne fait rien sur une voix déjà claire. */
+function aviver(x: Float32Array, sr: number, force: number, porte: Float32Array | null) {
+  const tout = efficace(x, porte), haut = efficace(passeHaut(x, sr, 5000, 2), porte);
+  const manque = tout * 0.16 * force - haut; // aigus d'une voix claire : environ -16 dB
+  if (manque <= 0 || tout < 1e-5) return;
+  const src = passeHaut(x, sr, 1800, 2), ref = efficace(src, porte) * 2;
+  for (let i = 0; i < src.length; i++) { const v = src[i] / ref; src[i] = Math.abs(v) + 0.6 * Math.tanh(2 * v); }
+  const cree = passeHaut(src, sr, 4500, 3), k = (manque * (haut < tout * 0.01 ? 0.6 : 1)) / efficace(cree, porte); // rien capté : on reste discret
+  for (let i = 0; i < x.length; i++) x[i] += cree[i] * k;
+}
+
+/** Dernier garde-fou : les « s » que la brillance a réveillés sont retenus. */
+function adoucir(x: Float32Array, sr: number, porte: Float32Array | null) {
+  const h = passeHaut(x, sr, 5500), seuil = efficace(h, porte) * 1.8, ka = Math.exp(-1 / (0.001 * sr)), kr = Math.exp(-1 / (0.04 * sr));
+  let e = 0;
+  for (let i = 0; i < x.length; i++) {
+    const a = Math.abs(h[i]) * 1.4;
+    e = a + (e - a) * (a > e ? ka : kr);
+    if (e > seuil) x[i] += h[i] * ((seuil / e) ** 0.6 - 1);
+  }
+}
+
+function equilibrer(x: Float32Array, sr: number, force: number, porte: Float32Array | null, nettete = 0) {
+  const c = courbeTimbre(x, sr, force, porte, nettete);
   if (!c.some((v) => Math.abs(v) > 0.3)) return;
   // Filtre à phase linéaire, appliqué par blocs.
   const N = 2048, L = 1024, fft = creerFFT(N);

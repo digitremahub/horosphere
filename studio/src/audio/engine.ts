@@ -1,8 +1,9 @@
 import { getMastering, getPreset, regler } from '../lib/presets.ts';
 import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
-import { chaineMaster, chaineVoix } from './chain.ts';
-import { FORCES, type Bilan } from './mastering.ts';
+import { doser, presence, type Balance } from './balance.ts';
+import { chaineMaster, chaineVoix, creux } from './chain.ts';
+import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
 import { bandeEtroite, meilleurCanal } from './prise.ts';
@@ -167,6 +168,9 @@ export class Engine {
         const c = chaineVoix(ctx, regler(getPreset(t.preset), t.reglages), p.bpm, t.effets);
         entree = c.entree;
         c.sortie.connect(gain);
+      } else if (t.place) {
+        entree = creux(ctx, t.place);
+        entree.connect(gain);
       }
       gain.connect(pan).connect(master.entree);
       gains.set(t.id, { gain, pan });
@@ -375,13 +379,35 @@ export class Engine {
     return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr), micro: r.micro };
   }
 
-  private async rendre(p: Project, de: number, nu = false): Promise<AudioBuffer> {
+  private async rendre(p: Project, de: number, nu = false, max = Infinity): Promise<AudioBuffer> {
     const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
     const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
-    const ctx = new OfflineAudioContext(2, Math.ceil((finProjet(p) - de + queue) * 44100), 44100);
+    const ctx = new OfflineAudioContext(2, Math.ceil(Math.min(max, finProjet(p) - de + queue) * 44100), 44100);
     const { master } = this.monter(ctx, p, bufs, 0, de, nu);
     master.sortie.connect(ctx.destination);
     return ctx.startRendering();
+  }
+
+  /** Écoute la prise et l'instru au même endroit, et rend le dosage qui met la voix devant. */
+  async equilibrer(p: Project, id: string): Promise<Balance | null> {
+    const voix = p.pistes.find((t) => t.id === id);
+    if (!voix?.clips.length) return null;
+    const de = Math.min(...voix.clips.map((c) => c.debut)), fin = Math.max(...voix.clips.map((c) => c.debut + c.duree));
+    const sous = (t: Track) => t.clips.reduce((n, c) => n + Math.max(0, Math.min(fin, c.debut + c.duree) - Math.max(de, c.debut)), 0);
+    const instrus = p.pistes.filter((t) => t.type === 'instru' && !t.muet && sous(t) > 0.5);
+    if (!instrus.length) return null;
+    const autres = p.pistes.filter((t) => t.type === 'voix' && t.id !== id && t.clips.length);
+    // L'instru se mesure sur tout le morceau : une intro calme tromperait le dosage.
+    const mesurer = async (pistes: Track[], a: number, duree: number) => {
+      const b = await this.rendre({ ...p, pistes }, a, true, Math.min(90, duree));
+      const g = b.getChannelData(0), d = b.getChannelData(1);
+      return { lufs: lufs(g, d, b.sampleRate), presence: presence(g, d, b.sampleRate) };
+    };
+    const v = await mesurer([{ ...voix, volume: 1, muet: false, solo: false }], de, fin - de);
+    const i = await mesurer(instrus.map((t) => ({ ...t, solo: false, place: autres.length ? t.place : 0 })), 0, Infinity);
+    if (v.lufs < -60 || i.lufs < -60) return null;
+    const double = ['adlibs', 'doubles'].includes(voix.preset) || autres.some((t) => !t.muet && sous(t) > (fin - de) * 0.5);
+    return doser(v, i, { double, premiere: !autres.length });
   }
 
   private dernier?: { cle: string; son: AudioBuffer; bilan: Bilan };

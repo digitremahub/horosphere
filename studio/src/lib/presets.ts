@@ -165,6 +165,8 @@ export const MASTERINGS: Mastering[] = [
   { slug: 'fort', nom: 'Fort', gratuit: false, grave: 1.5, aigu: 2.5, seuil: -20, ratio: 4, pousse: 1.7 },
   { slug: 'chaud', nom: 'Chaud', gratuit: false, grave: 3, aigu: -1, seuil: -18, ratio: 3, pousse: 1.4 },
 ];
-export const getMastering = (s: string) => MASTERINGS.find((m) => m.slug === s) ?? MASTERINGS[0];
+/** Écoute en direct des projets en mastering auto : proche du master, sans attendre le calcul. */
+const DIRECT: Mastering = { slug: 'direct', nom: '', gratuit: true, grave: 0, aigu: 1, seuil: -18, ratio: 2.5, pousse: 1.5 };
+export const getMastering = (s: string) => MASTERINGS.find((m) => m.slug === s) ?? (s.startsWith('auto') ? DIRECT : MASTERINGS[0]);
 
 export const NOTES = ['Do', 'Do♯', 'Ré', 'Ré♯', 'Mi', 'Fa', 'Fa♯', 'Sol', 'Sol♯', 'La', 'La♯', 'Si'];

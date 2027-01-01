@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { chargerRnnoise } from '../src/audio/rnnoise.ts';
+import { presence } from '../src/audio/balance.ts';
 import { PROPRE, courbeTimbre, dureeEcho, nettoyer } from '../src/audio/nettoyage.ts';
 
 const SR = 48000;
@@ -15,7 +16,7 @@ const db = (x: Float32Array, a: number, b: number) => {
 // Phrases de 1 s séparées par 0,5 s de silence.
 const parle = (t: number) => t % 1.5 < 1;
 const voix = (i: number, a = 0.2) => { const t = i / SR; let s = 0; if (parle(t)) for (let h = 1; h <= 12; h++) s += (a / h) * Math.sin(2 * Math.PI * (140 + 12 * Math.sin(5 * t)) * h * t); return s; };
-const seul = { ...PROPRE, sifflantes: 0, niveau: false, piece: 0, timbre: 0 };
+const seul = { ...PROPRE, sifflantes: 0, niveau: false, piece: 0, timbre: 0, nettete: 0 };
 
 test('le souffle baisse nettement dans les silences, la voix reste intacte', () => {
   const pur = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i));
@@ -86,4 +87,14 @@ test('une pièce mate n’est pas touchée, un timbre étouffé est rouvert', ()
   const sourd = x.map((v) => (l += 0.15 * (v - l)));
   const a = courbeTimbre(x, SR, 1, null), b = courbeTimbre(sourd, SR, 1, null);
   assert.ok(b[15] > a[15] - 0.01 && b.every((v) => Math.abs(v) <= 6), [...b].join());
+});
+test('la netteté avance les mots, sans gonfler les « s »', () => {
+  const x = Float32Array.from({ length: SR * 6 }, (_, i) => voix(i) + 0.0005 * alea());
+  let a = 0, b = 0;
+  const sourd = x.map((v) => { a += 0.2 * (v - a); b += 0.2 * (a - b); return b; });
+  // Énergie de 1,5 à 5 kHz, rapportée au niveau de la voix.
+  const part = (y: Float32Array) => presence(y, y, SR) - 10 * Math.log10(y.reduce((m, v) => m + v * v, 0) / y.length);
+  const sans = nettoyer(sourd, SR, { ...PROPRE, nettete: 0 }), avec = nettoyer(sourd, SR, { ...PROPRE, nettete: 0.5 });
+  assert.ok(part(avec) > part(sans) + 2, `${part(sans)} → ${part(avec)}`);
+  assert.ok(avec.every((v) => Math.abs(v) <= 0.971));
 });

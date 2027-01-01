@@ -29,6 +29,8 @@ export type Track = {
   reglages?: Reglages;
   /** Absent sur les pistes d'avant le nettoyage : on applique alors PROPRE. */
   propre?: Propre;
+  /** Instru : creux laissé à la voix autour de 2,8 kHz, en dB. */
+  place?: number;
   autopitch: { actif: boolean; force: number; vitesse: number };
 };
 
@@ -49,5 +51,5 @@ export const uid = () => crypto.randomUUID();
 
 export const nouveauProjet = (): Project => ({
   id: uid(), nom: 'Nouveau son', artiste: '', paroles: '',
-  bpm: 140, tonique: 9, gamme: 'mineure', mastering: 'naturel', pistes: [], modifie: 0,
+  bpm: 140, tonique: 9, gamme: 'mineure', mastering: 'auto', pistes: [], modifie: 0,
 });
