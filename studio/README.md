@@ -1,0 +1,54 @@
+# Cabine (nom provisoire)
+
+Studio d'enregistrement de rap sur téléphone, sur le modèle de BandLab. Application
+indépendante d'Horosphère : ses propres dépendances, sa base et son déploiement.
+
+```bash
+npm install
+npm run dev        # le studio marche sans aucune variable d'environnement
+npm test           # AutoPitch et rentabilité des forfaits
+```
+
+## Mise en ligne
+
+1. Vercel : nouveau projet sur ce dépôt, **Root Directory = `studio`**.
+2. Base Postgres dédiée, puis `psql "$DATABASE_URL" -f db/schema.sql`.
+3. Variables de `.env.example`. Chaque service s'active quand ses clés sont là :
+   comptes (`DATABASE_URL`, `SESSION_SECRET`, `RESEND_API_KEY`, `EMAIL_FROM`), vidéo IA (`FAL_KEY`),
+   abonnements (`STRIPE_*`, `SITE_URL`), publicité (`NEXT_PUBLIC_ADSENSE_*`).
+4. Webhook Stripe vers `/api/stripe/webhook`, événements `customer.subscription.*`.
+   Les produits Stripe sont créés au premier achat.
+
+Le micro exige HTTPS (ou `localhost`).
+
+## Organisation
+
+- `src/audio/` : AutoPitch (`pitch.ts`), effets (`chain.ts`), lecture, prise et mixage
+  (`engine.ts`), instrus synthétisées (`beats.ts`), MP3 et WAV, stockage sur le téléphone.
+- `src/lib/presets.ts` : presets et styles. Ajouter un style = ajouter des données ici.
+- `src/lib/plans.ts` : forfaits, quotas et calcul de marge.
+- `src/components/` : interface. `visuels.ts` dessine les décors animés gratuits.
+
+## Rentabilité
+
+| | Gratuit | Studio | Pro |
+|---|---|---|---|
+| Prix TTC par mois | 0 € | 4,99 € | 9,99 € |
+| Hors TVA (20 %) | | 4,16 € | 8,33 € |
+| Frais de carte (1,5 % + 0,25 €) | | 0,32 € | 0,40 € |
+| Clips IA, quota épuisé (0,24 € pièce) | 0,24 € une seule fois | 1,20 € | 3,60 € |
+| **Reste au pire** | **−0,24 €, hors pub** | **2,63 €** | **4,33 €** |
+
+Hypothèses : 0,04 $ par seconde de vidéo, 1 $ compté 1 €, carte européenne. Ne sont pas
+comptés : hébergement, e-mails, frais Stripe Billing, commission des stores (15 à 30 %).
+`CLIPS_GRATUITS_PAR_JOUR` plafonne la dépense du gratuit (50 par jour = 12 $).
+L'audio est traité sur le téléphone et ne coûte rien au serveur.
+
+## Limites connues
+
+- Nombre de projets, pistes et presets sont contrôlés dans le navigateur ; seuls les clips IA, qui
+  coûtent de l'argent, sont contrôlés par le serveur.
+- Les projets ne sont pas synchronisés entre appareils.
+- L'AutoPitch s'applique après la prise, pas dans le casque pendant l'enregistrement.
+- Partage : menu du téléphone. La publication directe demande une validation de l'app par
+  TikTok, Meta et Google.
