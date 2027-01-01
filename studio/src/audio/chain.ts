@@ -1,4 +1,4 @@
-import type { Mastering, VoicePreset } from '../lib/presets.ts';
+import type { Mastering, Reglages, VoicePreset } from '../lib/presets.ts';
 
 // Chaîne d'effets construite à l'identique pour l'écoute (AudioContext) et
 // l'export (OfflineAudioContext) : ce qu'on entend est ce qu'on exporte.
@@ -23,6 +23,8 @@ function impulsion(ctx: BaseAudioContext, duree: number): AudioBuffer {
       d[i] = lp * (1 - t) ** 3.2;
     }
   }
+  // Tourner la molette « Durée » ne doit pas remplir la mémoire.
+  if (m.size > 5) m.delete(m.keys().next().value!);
   m.set(duree, b);
   return b;
 }
@@ -53,8 +55,8 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   // Deux étages : le premier rattrape les pointes, le second tient la voix
   // devant l'instru. Un seul compresseur poussé fort s'entendrait pomper.
   const crete = ctx.createDynamicsCompressor();
-  crete.threshold.value = p.comp.seuil + 6;
-  crete.ratio.value = 4;
+  crete.threshold.value = Math.min(0, p.comp.seuil + 6);
+  crete.ratio.value = p.comp.ratio < 2 ? p.comp.ratio : 4;
   crete.attack.value = 0.002;
   crete.release.value = 0.06;
   crete.knee.value = 6;
@@ -64,10 +66,10 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   comp.ratio.value = p.comp.ratio;
   comp.attack.value = p.comp.attaque;
   comp.release.value = p.comp.relache;
-  comp.knee.value = 8;
+  comp.knee.value = p.comp.genou ?? 8;
   nodes.push(comp);
   // L'air vient après la compression, sinon elle le mange.
-  if (p.air) nodes.push(filtre(ctx, 'highshelf', 9000, p.air));
+  if (p.air) nodes.push(filtre(ctx, 'highshelf', p.airF ?? 9000, p.air));
   if (p.saturation) {
     const s = ctx.createWaveShaper();
     s.curve = courbe(p.saturation);
@@ -105,23 +107,53 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
     d.delayTime.value = Math.min(3.9, (60 / bpm) * p.delay.temps);
     const r = ctx.createGain();
     r.gain.value = p.delay.retour;
-    const lp = filtre(ctx, 'lowpass', 3500);
-    const hp = filtre(ctx, 'highpass', 350);
+    const lp = filtre(ctx, 'lowpass', p.delay.haut ?? 3500);
+    const hp = filtre(ctx, 'highpass', p.delay.bas ?? 350);
     sec.connect(d);
-    d.connect(hp).connect(lp).connect(r).connect(d);
-    lp.connect(envoi(p.delay.niveau)).connect(sortie);
+    d.connect(hp).connect(lp);
+    if (p.delay.pingpong) {
+      // Une répétition à gauche, la suivante à droite.
+      const d2 = ctx.createDelay(4), g = ctx.createStereoPanner(), dr = ctx.createStereoPanner(), g2 = ctx.createGain();
+      d2.delayTime.value = d.delayTime.value;
+      g.pan.value = -0.85;
+      dr.pan.value = 0.85;
+      g2.gain.value = p.delay.retour;
+      lp.connect(envoi(p.delay.niveau)).connect(g).connect(sortie);
+      lp.connect(r).connect(d2);
+      d2.connect(envoi(p.delay.niveau)).connect(dr).connect(sortie);
+      d2.connect(g2).connect(d);
+    } else {
+      lp.connect(r).connect(d);
+      lp.connect(envoi(p.delay.niveau)).connect(sortie);
+    }
   }
   if (p.reverb) {
     const c = ctx.createConvolver();
     c.buffer = impulsion(ctx, p.reverb.duree);
-    const hp = filtre(ctx, 'highpass', 300);
-    sec.connect(hp).connect(c).connect(envoi(p.reverb.niveau * 2)).connect(sortie);
+    const hp = filtre(ctx, 'highpass', p.reverb.bas ?? 300);
+    let bout: AudioNode = hp;
+    if (p.reverb.haut) bout = bout.connect(filtre(ctx, 'lowpass', p.reverb.haut));
+    if (p.reverb.pre) {
+      const pre = ctx.createDelay(0.5);
+      pre.delayTime.value = p.reverb.pre;
+      bout = bout.connect(pre);
+    }
+    sec.connect(hp);
+    bout.connect(c).connect(envoi(p.reverb.niveau * 2)).connect(sortie);
   }
   return { entree: nodes[0], sortie };
 }
 
-/** Creux dans l'instru, là où se comprennent les mots. */
-export const creux = (ctx: BaseAudioContext, db: number) => filtre(ctx, 'peaking', 2800, -db, 0.7);
+/** Instru : tonalité, et creux là où se comprennent les mots. */
+export function chaineInstru(ctx: BaseAudioContext, place = 0, r: Reglages = {}) {
+  const l: AudioNode[] = [];
+  if (r.grave) l.push(filtre(ctx, 'lowshelf', 160, r.grave));
+  if (r.medium) l.push(filtre(ctx, 'peaking', 1200, r.medium, 0.7));
+  if (r.aigu) l.push(filtre(ctx, 'highshelf', 7000, r.aigu));
+  if (place) l.push(filtre(ctx, 'peaking', 2800, -place, 0.7));
+  for (let i = 1; i < l.length; i++) l[i - 1].connect(l[i]);
+  return l.length ? { entree: l[0], sortie: l[l.length - 1] } : null;
+}
 
 export function chaineMaster(ctx: BaseAudioContext, m: Mastering) {
   const grave = filtre(ctx, 'lowshelf', 110, m.grave);

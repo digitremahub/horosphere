@@ -117,9 +117,6 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
 .bascule::after { content: ''; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--texte); transition: transform .2s var(--ease); }
 .bascule[aria-checked=true] { background: var(--soleil); }
 .bascule[aria-checked=true]::after { transform: translateX(16px); background: var(--nuit); }
-.tranche { display: grid; grid-template-columns: 4px 74px 1fr 32px 32px; gap: 7px; align-items: center; height: 38px; }
-.tranche > i { height: 24px; border-radius: 2px; background: var(--c); }
-.tranche > button:nth-of-type(1) { text-align: left; font-weight: 600; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; height: 36px; }
 .ms { width: 32px; height: 28px; border-radius: 6px; font-weight: 700; font-size: 12px; background: var(--fond-3); }
 .ms[aria-pressed=true] { background: var(--soleil); color: var(--nuit); }
 .pas { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
@@ -187,3 +184,37 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
 }
 
 .diag { margin: 8px 0; padding: 9px 10px; background: var(--nuit); border-radius: 8px; font: 500 11.5px/1.5 'Archivo Variable', sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+
+/* Molettes */
+.molettes { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 2px; }
+.molettes.cinq { grid-template-columns: repeat(5, 1fr); }
+.molettes.six { grid-template-columns: repeat(6, 1fr); }
+.molette { min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; font-size: 11.5px; line-height: 1.25; }
+.molette-nom { max-width: 100%; color: var(--texte-2); font-stretch: 88%; white-space: nowrap; }
+.molette output { min-width: 0; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.cadran { position: relative; width: 48px; height: 46px; touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.cadran input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.cadran svg { width: 100%; height: 100%; display: block; fill: none; stroke-linecap: round; border-radius: 50%; }
+.cadran circle { fill: var(--fond-3); transition: fill .15s; }
+.cadran .piste-arc { stroke: var(--trait); stroke-width: 3; }
+.cadran .valeur-arc { stroke: var(--c, var(--soleil)); stroke-width: 3; }
+.cadran .repere { stroke: var(--texte); stroke-width: 2.6; }
+.molette[data-tient=true] circle { fill: var(--trait); }
+.molette[data-tient=true] output { color: var(--soleil); }
+.cadran input:focus-visible + svg { outline: 2px solid var(--soleil); }
+
+/* Vue de toutes les pistes */
+.console > .rangee { align-items: flex-start; margin-bottom: 8px; }
+.console > .bouton { margin-top: 12px; }
+.tranche { padding: 7px 0 9px; border-top: 1px solid var(--trait); }
+.tranche-tete { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+.tranche-nom { flex: 1; min-width: 0; min-height: 32px; text-align: left; font-weight: 700; font-size: 13.5px; color: var(--c); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tranche-nom small { margin-left: 7px; font-weight: 500; font-size: 11.5px; color: var(--texte-2); }
+.tranche-tete .ms { width: 32px; }
+.tranche[data-muet=true] .molettes { opacity: .45; }
+.tranche-plus { display: grid; gap: 7px; margin-top: 9px; }
+
+/* Effets en détail */
+.rack { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin: 4px 0 11px; border: 1px solid var(--trait); border-radius: var(--r); overflow: hidden; background: var(--trait); }
+.rack button { height: 33px; background: var(--fond-2); color: var(--texte-2); font-size: 12.5px; font-weight: 600; }
+.rack button[aria-pressed=true] { background: var(--texte); color: var(--nuit); }

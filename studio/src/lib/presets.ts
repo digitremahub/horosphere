@@ -28,12 +28,13 @@ export type VoicePreset = {
   /** [fréquence Hz, gain dB, Q] */
   eq: [number, number, number][];
   air: number;
-  comp: { seuil: number; ratio: number; attaque: number; relache: number };
+  airF?: number;
+  comp: { seuil: number; ratio: number; attaque: number; relache: number; genou?: number };
   saturation: number;
   largeur: number;
   /** Delay calé sur le tempo. temps en noires. */
-  delay?: { temps: number; retour: number; niveau: number };
-  reverb?: { duree: number; niveau: number };
+  delay?: { temps: number; retour: number; niveau: number; bas?: number; haut?: number; pingpong?: boolean };
+  reverb?: { duree: number; niveau: number; pre?: number; bas?: number; haut?: number };
   gain: number;
 };
 
@@ -128,30 +129,99 @@ export const PRESETS: VoicePreset[] = [
 
 export const getPreset = (slug: string) => PRESETS.find((p) => p.slug === slug) ?? PRESETS[0];
 
-/** Retouches possibles sur un preset. Tonalité en dB, le reste de 0 à 1. */
-export type Reglages = Partial<Record<'grave' | 'medium' | 'aigu' | 'comp' | 'satu' | 'echo' | 'reverb' | 'largeur', number>>;
+/** Retouches rapides : tonalité en dB, le reste de 0 à 1. */
+type Rapide = 'grave' | 'medium' | 'aigu' | 'comp' | 'satu' | 'echo' | 'reverb' | 'largeur';
+/** Réglages détaillés, dans l'unité affichée (Hz, dB, ms, secondes, 0 à 1). */
+type Detail =
+  | 'coupeBas' | 'coupeHaut' | 'graveF' | 'mediumF' | 'mediumQ' | 'aiguF'
+  | 'seuil' | 'ratio' | 'attaque' | 'relache' | 'genou' | 'sortie'
+  | 'delayTemps' | 'delayRetour' | 'delayBas' | 'delayHaut' | 'pingpong'
+  | 'reverbDuree' | 'reverbPre' | 'reverbBas' | 'reverbHaut';
+export type Cle = Rapide | Detail;
+export type Reglages = Partial<Record<Cle, number>>;
 
 const ECHO_MAX = 0.5, REVERB_MAX = 0.5;
+/** Au-delà, un filtre coupe-haut ne sert plus à rien : il est retiré. */
+const OUVERT = 20000;
+const arrondi = (v: number, n = 100) => Math.round(v * n) / n;
+const enDb = (g: number) => arrondi(20 * Math.log10(g), 2);
+
+/** Valeur de chaque molette quand le preset n'est pas retouché. */
 export const reglagesDe = (p: VoicePreset): Required<Reglages> => ({
   grave: 0, medium: 0, aigu: 0,
   comp: (-p.comp.seuil - 10) / 30, satu: p.saturation, largeur: p.largeur,
   echo: (p.delay?.niveau ?? 0) / ECHO_MAX, reverb: (p.reverb?.niveau ?? 0) / REVERB_MAX,
+  coupeBas: p.coupeBas, coupeHaut: p.coupeHaut ?? OUVERT, graveF: 180, mediumF: 1500, mediumQ: 0.7, aiguF: 9000,
+  seuil: p.comp.seuil, ratio: p.comp.ratio, attaque: p.comp.attaque * 1000, relache: p.comp.relache * 1000, genou: 8, sortie: enDb(p.gain),
+  delayTemps: p.delay?.temps ?? 1, delayRetour: p.delay?.retour ?? 0.28, delayBas: 350, delayHaut: 3500, pingpong: 0,
+  reverbDuree: p.reverb?.duree ?? 1.4, reverbPre: 0, reverbBas: 300, reverbHaut: OUVERT,
 });
+/** Valeurs réellement appliquées, retouches comprises. */
+export function valeursDe(p: VoicePreset, r?: Reglages): Required<Reglages> {
+  const v = { ...reglagesDe(p), ...r };
+  // « Compression » pilote seuil et ratio tant qu'on ne les a pas réglés à part.
+  if (r?.comp !== undefined) { v.seuil = r.seuil ?? arrondi(-10 - 30 * r.comp, 2); v.ratio = r.ratio ?? arrondi(1 + 9 * r.comp, 10); }
+  return v;
+}
+/** Tourne une molette, en gardant l'ensemble cohérent. */
+export function retoucher(p: VoicePreset, r: Reglages | undefined, k: Cle, x: number): Reglages {
+  const q: Reglages = { ...r, [k]: x }, v = valeursDe(p, r);
+  if (k === 'comp') { delete q.seuil; delete q.ratio; }
+  // Régler un effet éteint l'allume, sinon la molette semblerait morte.
+  if ((k.startsWith('delay') || k === 'pingpong') && !v.echo) q.echo = 0.25;
+  if (k.startsWith('reverb') && k !== 'reverb' && !v.reverb) q.reverb = 0.2;
+  return q;
+}
 
 /** Applique les retouches. Ce qui n'est pas retouché reste celui du preset. */
 export function regler(p: VoicePreset, r?: Reglages): VoicePreset {
   if (!r) return p;
+  const v = valeursDe(p, r), a = (...k: Cle[]) => k.some((x) => r[x] !== undefined);
   const q: VoicePreset = { ...p, eq: [...p.eq] };
-  if (r.grave) q.eq.push([180, r.grave, 0.7]);
-  if (r.medium) q.eq.push([1500, r.medium, 0.7]);
+  if (r.grave) q.eq.push([v.graveF, r.grave, 0.7]);
+  if (r.medium) q.eq.push([v.mediumF, r.medium, v.mediumQ]);
   if (r.aigu) q.air = p.air + r.aigu;
-  if (r.comp !== undefined) q.comp = { ...p.comp, seuil: -10 - 30 * r.comp, ratio: 1 + 9 * r.comp };
-  if (r.satu !== undefined) q.saturation = r.satu;
-  if (r.largeur !== undefined) q.largeur = r.largeur;
-  if (r.echo !== undefined) q.delay = r.echo ? { temps: 1, retour: 0.28, ...p.delay, niveau: r.echo * ECHO_MAX } : undefined;
-  if (r.reverb !== undefined) q.reverb = r.reverb ? { duree: 1.4, ...p.reverb, niveau: r.reverb * REVERB_MAX } : undefined;
+  if (a('aiguF')) q.airF = v.aiguF;
+  if (a('coupeBas')) q.coupeBas = v.coupeBas;
+  if (a('coupeHaut')) q.coupeHaut = v.coupeHaut >= OUVERT ? undefined : v.coupeHaut;
+  if (a('comp', 'seuil', 'ratio', 'attaque', 'relache', 'genou'))
+    q.comp = { seuil: v.seuil, ratio: v.ratio, attaque: v.attaque / 1000, relache: v.relache / 1000, genou: v.genou };
+  if (a('sortie')) q.gain = 10 ** (v.sortie / 20);
+  if (a('satu')) q.saturation = v.satu;
+  if (a('largeur')) q.largeur = v.largeur;
+  if (a('echo', 'delayTemps', 'delayRetour', 'delayBas', 'delayHaut', 'pingpong'))
+    q.delay = v.echo ? { temps: v.delayTemps, retour: v.delayRetour, niveau: v.echo * ECHO_MAX, bas: v.delayBas, haut: v.delayHaut, pingpong: v.pingpong > 0 } : undefined;
+  if (a('reverb', 'reverbDuree', 'reverbPre', 'reverbBas', 'reverbHaut'))
+    q.reverb = v.reverb ? { duree: v.reverbDuree, niveau: v.reverb * REVERB_MAX, pre: v.reverbPre / 1000, bas: v.reverbBas, haut: v.reverbHaut >= OUVERT ? undefined : v.reverbHaut } : undefined;
   return q;
 }
+
+const fr = (v: number) => String(v).replace('.', ',').replace('-', '−');
+const pc = (v: number) => `${Math.round(v * 100)} %`, dB = (v: number) => `${v > 0 ? '+' : ''}${fr(v)} dB`, ms = (v: number) => `${fr(v)} ms`;
+const hz = (v: number) => (v >= 1000 ? `${fr(arrondi(v / 1000, 10))} kHz` : `${Math.round(v)} Hz`);
+/** Temps du delay, en noires. */
+export const TEMPS_DELAY: [number, string][] = [[0.25, '1/16'], [1 / 3, '1/8 T'], [0.5, '1/8'], [0.75, '1/8 pt'], [1, '1/4'], [1.5, '1/4 pt'], [2, '1/2'], [4, '1/1']];
+
+export type Molettes = { cle: Cle; nom: string; min: number; max: number; pas: number; log?: boolean; choix?: [number, string][]; affiche: (v: number) => string };
+const M = (cle: Cle, nom: string, min: number, max: number, pas: number, affiche: (v: number) => string, plus: Partial<Molettes> = {}): Molettes => ({ cle, nom, min, max, pas, affiche, ...plus });
+const ton = (cle: Cle, nom: string) => M(cle, nom, -12, 12, 0.5, dB);
+const part = (cle: Cle, nom: string) => M(cle, nom, 0, 1, 0.01, pc);
+const freq = (cle: Cle, nom: string, min: number, max: number) => M(cle, nom, min, max, 1, (v) => (v >= OUVERT ? 'ouvert' : hz(v)), { log: true });
+export const RACK: { slug: string; nom: string; molettes: Molettes[] }[] = [
+  { slug: 'rapide', nom: 'Rapide', molettes: [ton('grave', 'Graves'), ton('medium', 'Médiums'), ton('aigu', 'Aigus'), part('comp', 'Compression'), part('satu', 'Saturation'), part('echo', 'Delay'), part('reverb', 'Reverb'), part('largeur', 'Largeur')] },
+  { slug: 'eq', nom: 'Égaliseur', molettes: [
+    freq('coupeBas', 'Coupe-bas', 20, 600), ton('grave', 'Graves'), freq('graveF', 'Graves à', 60, 500), ton('medium', 'Médiums'),
+    freq('mediumF', 'Médiums à', 400, 5000), M('mediumQ', 'Finesse', 0.3, 5, 0.1, fr), ton('aigu', 'Aigus'), freq('aiguF', 'Aigus à', 3000, 15000),
+    freq('coupeHaut', 'Coupe-haut', 2000, OUVERT)] },
+  { slug: 'comp', nom: 'Compresseur', molettes: [
+    M('seuil', 'Seuil', -50, 0, 0.5, dB), M('ratio', 'Ratio', 1, 20, 0.1, (v) => `${fr(arrondi(v, 10))}:1`, { log: true }), M('attaque', 'Attaque', 1, 100, 1, ms, { log: true }), M('relache', 'Relâche', 20, 800, 1, ms, { log: true }),
+    M('genou', 'Douceur', 0, 30, 1, (v) => `${v} dB`), ton('sortie', 'Sortie')] },
+  { slug: 'delay', nom: 'Delay', molettes: [
+    part('echo', 'Niveau'), M('delayTemps', 'Temps', 0, 0, 1, String, { choix: TEMPS_DELAY }), M('delayRetour', 'Répétitions', 0, 0.85, 0.01, pc), freq('delayBas', 'Coupe-bas', 50, 1500), freq('delayHaut', 'Coupe-haut', 1000, 12000)] },
+  { slug: 'reverb', nom: 'Reverb', molettes: [
+    part('reverb', 'Niveau'), M('reverbDuree', 'Durée', 0.2, 6, 0.1, (v) => `${fr(v)} s`), M('reverbPre', 'Pré-délai', 0, 150, 5, ms), freq('reverbBas', 'Coupe-bas', 50, 1500), freq('reverbHaut', 'Coupe-haut', 1000, OUVERT)] },
+  { slug: 'couleur', nom: 'Couleur', molettes: [part('satu', 'Saturation'), part('largeur', 'Largeur'), ton('sortie', 'Sortie')] },
+];
 
 /** Preset gardé par l'utilisateur, avec nettoyage et AutoPitch. */
 export type MonPreset = { id: string; nom: string } & Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;

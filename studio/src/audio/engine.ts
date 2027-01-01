@@ -2,7 +2,7 @@ import { getMastering, getPreset, regler } from '../lib/presets.ts';
 import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { doser, presence, type Balance } from './balance.ts';
-import { chaineMaster, chaineVoix, creux } from './chain.ts';
+import { chaineMaster, chaineVoix, chaineInstru } from './chain.ts';
 import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
@@ -168,9 +168,9 @@ export class Engine {
         const c = chaineVoix(ctx, regler(getPreset(t.preset), t.reglages), p.bpm, t.effets);
         entree = c.entree;
         c.sortie.connect(gain);
-      } else if (t.place) {
-        entree = creux(ctx, t.place);
-        entree.connect(gain);
+      } else {
+        const c = chaineInstru(ctx, t.place, t.reglages);
+        if (c) { entree = c.entree; c.sortie.connect(gain); }
       }
       gain.connect(pan).connect(master.entree);
       gains.set(t.id, { gain, pan });
