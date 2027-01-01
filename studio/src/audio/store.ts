@@ -49,14 +49,19 @@ export async function prisesPerdues(): Promise<string[]> {
   const perdues = (await run<string[]>('audio', 'readonly', (s) => s.getAllKeys())).filter((id) => !utiles.has(id));
   let vues: Record<string, number> = {};
   try { vues = JSON.parse(localStorage.getItem('cabine.perdues') ?? '{}'); } catch { /* illisible : le délai repart de zéro */ }
+  let connues: Record<string, boolean> = {};
+  try { connues = JSON.parse(localStorage.getItem('cabine.stereos') ?? '{}'); } catch { /* relu une fois */ }
+  const stereos: Record<string, boolean> = {};
   const suite: Record<string, number> = {}, voix: string[] = [];
   for (const id of perdues) {
     suite[id] = vues[id] ?? Date.now();
-    const stereo = ((await lireAudio(id))?.canaux.length ?? 1) > 1;
+    // Lire une prise la charge en entier : on ne le fait qu'une fois.
+    const stereo = (stereos[id] = connues[id] ?? ((await lireAudio(id))?.canaux.length ?? 1) > 1);
     if (Date.now() - suite[id] > (stereo ? 3 : 30) * JOUR) { await supprimerAudio(id); delete suite[id]; }
     else voix.push(id);
   }
   localStorage.setItem('cabine.perdues', JSON.stringify(suite));
+  localStorage.setItem('cabine.stereos', JSON.stringify(stereos));
   return voix;
 }
 

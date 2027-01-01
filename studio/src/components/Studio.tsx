@@ -173,7 +173,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const majPiste = (id: string, x: Partial<Track>) => editer(projetRef.current.pistes.map((t) => (t.id === id ? { ...t, ...x } : t)), id + Object.keys(x));
   const ajouter = async (b: AudioBuffer, t: Partial<Track> & Pick<Track, 'nom' | 'type'>, debut = 0) => {
     const audioId = uid();
-    await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i).slice()) });
+    await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i)) });
     const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'studio', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
     return n;
   };
@@ -423,7 +423,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!clip) return;
     return essayer(nom, async () => {
       const b = await engine.refaire(clip, o), audioId = uid();
-      await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i).slice()) });
+      await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: b.numberOfChannels }, (_, i) => b.getChannelData(i)) });
       editer(remplacer(projetRef.current.pistes, { ...clip, audioId, de: 0, duree: b.duration }));
     });
   };

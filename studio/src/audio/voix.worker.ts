@@ -26,7 +26,7 @@ async function traiter(e: MessageEvent<Demande>) {
     }
     if (!deja) {
       faits.set(cle, y);
-      if (faits.size > 4) faits.delete(faits.keys().next().value!);
+      if (faits.size > 1) faits.delete(faits.keys().next().value!);
     }
   }
   const r = pitch ? corriger(y, sr, pitch) : y.slice();

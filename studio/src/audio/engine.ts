@@ -24,6 +24,15 @@ function assembler(morceaux: Morceau[]) {
   return { x, zero };
 }
 
+/** Rend tout de suite la mémoire d'un son qui ne servira plus : sans ça, le
+ *  navigateur attend, les sons s'empilent et le téléphone ferme la page. */
+function liberer(...sons: (Float32Array | AudioBuffer | null | undefined)[]) {
+  for (const s of sons) {
+    const l = s instanceof Float32Array ? [s] : s ? Array.from({ length: s.numberOfChannels }, (_, i) => s.getChannelData(i)) : [];
+    for (const x of l) { try { (x.buffer as ArrayBuffer & { transfer?: (n: number) => ArrayBuffer }).transfer?.(0); } catch { /* vieux navigateur : il la reprendra seul */ } }
+  }
+}
+
 /** Morceaux captés → voix calée sur la tête de lecture. */
 function prendre(morceaux: Morceau[], e: Entete): AudioData['canaux'] | null {
   if (!morceaux.length) return null;
@@ -84,8 +93,10 @@ export class Engine {
   private gains = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
   private sources: AudioScheduledSourceNode[] = [];
   private bruts = new Map<string, AudioBuffer>();
+  private lectures = new Map<string, Promise<AudioBuffer>>();
   private corriges = new Map<string, Promise<AudioBuffer>>();
   private worker?: Worker;
+  private repos?: ReturnType<typeof setTimeout>;
   private attente = new Map<number, { res: (y: Float32Array) => void; rej: (e: Error) => void }>();
   private seq = 0;
   private lecture = 0;
@@ -96,7 +107,7 @@ export class Engine {
   private t0 = 0;
   private p0 = 0;
   joue = false;
-  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number; retard: number; micro: Micro; casque: Casque; fermer: () => void };
+  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number; retard: number; micro: Micro; casque: Casque; fond: AudioBuffer | null; fermer: () => Promise<unknown> };
   /** Une prise se prépare ou tourne : rien ne doit l'arrêter à part le bouton rouge. */
   enPrise = false;
   /** Ce qui a coupé le son pendant la dernière prise, pour l'expliquer. */
@@ -132,16 +143,38 @@ export class Engine {
     vieux.close().catch(() => {});
   }
 
-  async brut(audioId: string): Promise<AudioBuffer> {
-    const deja = this.bruts.get(audioId);
-    if (deja) return deja;
-    const a = await lireAudio(audioId);
-    if (!a) throw new Error('Cette prise est introuvable sur le téléphone.');
-    const b = toBuffer(a);
-    this.bruts.set(audioId, b);
+  /** `garder` : seulement ce qui se rejoue tel quel. Un téléphone ferme la page quand la mémoire déborde. */
+  async brut(audioId: string, garder = false): Promise<AudioBuffer> {
+    const deja = this.bruts.get(audioId) ?? this.lectures.get(audioId);
+    const lu = deja ?? lireAudio(audioId).then((a) => {
+      if (!a) throw new Error('Cette prise est introuvable sur le téléphone.');
+      const b = toBuffer(a);
+      liberer(...a.canaux);
+      return b;
+    }).finally(() => this.lectures.delete(audioId));
+    if (!deja) this.lectures.set(audioId, lu as Promise<AudioBuffer>);
+    const b = await lu;
+    if (garder) this.bruts.set(audioId, b);
     return b;
   }
 
+  /** Oublie les sons que le projet n'utilise plus (prises annulées, autre projet). */
+  private menage(p: Project) {
+    const utiles = new Set(p.pistes.flatMap((t) => t.clips.map((c) => c.audioId)));
+    for (const k of this.bruts.keys()) if (!utiles.has(k)) this.bruts.delete(k);
+    for (const k of this.corriges.keys()) if (!utiles.has(k.slice(0, k.indexOf('{')))) this.corriges.delete(k);
+  }
+
+  /** Allège la mémoire pendant la prise. L'instru reste : la relire ferait un pic bien plus haut. */
+  private async vider() {
+    // Les voix nettoyées sont longues à refaire : on les garde jusqu'à 60 Mo.
+    let place = 15e6;
+    for (const [k, b] of this.corriges) if ((place -= (await b.catch(() => null))?.length ?? 0) < 0) this.corriges.delete(k);
+    this.dernier = undefined;
+    if (!this.attente.size) { this.worker?.terminate(); this.worker = undefined; }
+  }
+
+  private file: Promise<unknown> = Promise.resolve();
   private traiter(audioId: string, x: Float32Array, sr: number, o: object): Promise<Float32Array> {
     if (!this.worker) {
       this.worker = new Worker(new URL('./voix.worker.ts', import.meta.url), { type: 'module' });
@@ -150,6 +183,9 @@ export class Engine {
         if (e.data.erreur) a?.rej(new Error('Le traitement de la voix a échoué.'));
         else a?.res(e.data.y);
         this.attente.delete(e.data.id);
+        // Au repos, le nettoyeur garde une grosse réserve de mémoire : on la rend.
+        clearTimeout(this.repos);
+        this.repos = setTimeout(() => { if (!this.attente.size) { this.worker?.terminate(); this.worker = undefined; } }, 4000);
       };
       this.worker.onerror = () => {
         for (const a of this.attente.values()) a.rej(new Error("Le traitement de la voix a échoué."));
@@ -173,10 +209,9 @@ export class Engine {
 
   /** Nettoyage et AutoPitch compris. Résultat gardé en cache. */
   private async buffer(audioId: string, t: Track, p: Project): Promise<AudioBuffer> {
-    const brut = await this.brut(audioId);
     const propre = { ...PROPRE, ...t.propre };
     const transpose = t.reglages?.transpose ?? 0, formant = t.reglages?.formant ?? 0, hauteur = t.autopitch.actif || transpose !== 0 || formant !== 0;
-    if (t.type === 'instru' || (!hauteur && !propre.actif)) return brut;
+    if (t.type === 'instru' || (!hauteur && !propre.actif)) return this.brut(audioId, true);
     const o = {
       propre: propre.actif ? propre : null,
       pitch: hauteur ? { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.actif ? t.autopitch.force : 0, vitesse: t.autopitch.vitesse, transpose, formant } : null,
@@ -185,11 +220,12 @@ export class Engine {
     let r = this.corriges.get(cle);
     if (!r) {
       for (const k of this.corriges.keys()) if (k.startsWith(audioId)) this.corriges.delete(k);
-      r = en48k(brut).then((x) => this.traiter(audioId, x, 48000, o)).then((y) => {
+      // Une prise à la fois : plusieurs copies en même temps font déborder la mémoire.
+      r = (this.file = this.file.catch(() => {}).then(async () => this.traiter(audioId, await en48k(await this.brut(audioId)), 48000, o)).then((y) => {
         const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: 48000 });
         b.copyToChannel(y as Float32Array<ArrayBuffer>, 0);
         return b;
-      });
+      })) as Promise<AudioBuffer>;
       this.corriges.set(cle, r);
       r.catch(() => this.corriges.delete(cle));
     }
@@ -269,6 +305,7 @@ export class Engine {
 
   async jouer(p: Project, de: number, decompte = 0, fond?: AudioBuffer | null, dansFond = 0): Promise<boolean> {
     const moi = ++this.lecture;
+    this.menage(p);
     const ctx = await this.contexte();
     const bufs = fond === undefined ? await Promise.all(p.pistes.map((t) => this.buffers(t, p))) : [];
     if (moi !== this.lecture) return false; // arrêté ou relancé entre-temps
@@ -309,6 +346,7 @@ export class Engine {
     for (const s of this.sources) { try { s.stop(); } catch { /* jamais démarrée */ } }
     this.sources = [];
     this.master?.disconnect();
+    this.master = undefined;
   }
 
   arreter() {
@@ -387,6 +425,7 @@ export class Engine {
     // Pendant la prise, le téléphone ne joue qu'un fichier déjà mixé : les
     // effets calculés en direct pouvaient créer des micro-coupures.
     const fond = p.pistes.length && finProjet(p) > de ? await this.rendre(p, de) : null;
+    await this.vider();
     const { stream, micro } = await this.ouvrirMicro(casque);
     try {
       const { ctx, src, node, morceaux, fin } = await this.capter(stream);
@@ -398,7 +437,7 @@ export class Engine {
       if (!ok) throw new Error('Enregistrement annulé.');
       const annonce = ctx.outputLatency || ctx.baseLatency || 0;
       // Beaucoup de téléphones n'annoncent pas le retard du Bluetooth.
-      const r = { stream, node, src, morceaux, fin, depart: this.t0, micro, casque, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce), fermer: () => {} };
+      const r = { stream, node, src, morceaux, fin, depart: this.t0, micro, casque, fond, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce), fermer: () => Promise.resolve() as Promise<unknown> };
       this.rec = r;
       r.fermer = this.proteger(ctx, { de, depart: r.depart, retard: r.retard, decalage, sampleRate: ctx.sampleRate }, morceaux);
       this.surveiller(stream);
@@ -415,7 +454,7 @@ export class Engine {
   }
 
   /** Copie de secours toutes les 2 s, et relance du son si le téléphone le suspend. */
-  private proteger(ctx: AudioContext, entete: Entete, morceaux: Morceau[]): () => void {
+  private proteger(ctx: AudioContext, entete: Entete, morceaux: Morceau[]): () => Promise<unknown> {
     const lacher = verrouiller();
     let ecrits = 0, suite: Promise<unknown> = viderSecours().then(() => noterSecours({ entete }));
     const ecrire = () => {
@@ -436,6 +475,7 @@ export class Engine {
       ctx.removeEventListener('statechange', change);
       document.removeEventListener('visibilitychange', visible);
       lacher();
+      return suite.catch(() => {});
     };
   }
 
@@ -504,16 +544,20 @@ export class Engine {
     r.node.port.postMessage('stop');
     await Promise.race([r.fin, new Promise((res) => setTimeout(res, 500))]);
     this.arreter();
-    r.fermer();
+    await r.fermer();
     r.src.disconnect();
     r.stream.getTracks().forEach((t) => t.stop());
     this.entree = undefined;
     const sr = this.ctx.sampleRate;
     const canaux = prendre(r.morceaux, { de: 0, depart: r.depart, retard: r.retard, decalage: decalageMs, sampleRate: sr });
+    for (const m of r.morceaux) liberer(...m.data);
+    r.morceaux.length = 0;
+    liberer(r.fond);
     return canaux && { canaux, sampleRate: sr, etroit: bandeEtroite(canaux[0], sr), micro: r.micro };
   }
 
   private async rendre(p: Project, de: number, nu = false, max = Infinity): Promise<AudioBuffer> {
+    this.menage(p);
     const bufs = await Promise.all(p.pistes.map((t) => this.buffers(t, p)));
     const queue = p.pistes.some((t) => t.type === 'voix') ? 2 : 0.3;
     const ctx = new OfflineAudioContext(2, Math.ceil(Math.min(max, finProjet(p) - de + queue) * 44100), 44100);
@@ -552,7 +596,9 @@ export class Engine {
     const mesurer = async (pistes: Track[], a: number, duree: number) => {
       const b = await this.rendre({ ...p, pistes }, a, true, Math.min(90, duree));
       const g = b.getChannelData(0), d = b.getChannelData(1);
-      return { lufs: lufs(g, d, b.sampleRate), presence: presence(g, d, b.sampleRate) };
+      const m = { lufs: lufs(g, d, b.sampleRate), presence: presence(g, d, b.sampleRate) };
+      liberer(b);
+      return m;
     };
     const v = await mesurer([{ ...voix, evolutions: undefined, volume: 1, muet: false, solo: false }], de, fin - de);
     const i = await mesurer(instrus.map((t) => ({ ...t, solo: false, place: autres.length ? t.place : 0 })), 0, Infinity);
@@ -578,10 +624,12 @@ export class Engine {
         w.onmessage = (e) => (e.data.erreur ? rate(e.data.erreur) : res(e.data));
         w.onerror = (e) => rate(e.message ?? '');
         w.postMessage({ g, d, sr: b.sampleRate, cible: p.finition?.lufs ?? FORCES[p.mastering].lufs, finition: p.finition });
+        liberer(b); // le worker a sa copie
       });
       const son = new AudioBuffer({ length: r.g.length, numberOfChannels: 2, sampleRate: b.sampleRate });
       son.copyToChannel(r.g, 0);
       son.copyToChannel(r.d, 1);
+      liberer(r.g, r.d);
       this.dernier = { cle, son, bilan: r.bilan };
       return this.dernier;
     } finally { w.terminate(); }

@@ -14,11 +14,13 @@ const ZOOM_MAX = 400;
 
 const pics = new Map<string, Float32Array | null>();
 const sources = new Map<string, number>();
-function picsDe(id: string, pret: () => void): Float32Array | null {
+// Une prise à la fois : tout lire d'un coup faisait déborder la mémoire du téléphone.
+let file: Promise<unknown> = Promise.resolve();
+function picsDe(id: string, garder: boolean, pret: () => void): Float32Array | null {
   const p = pics.get(id);
   if (p !== undefined) return p;
   pics.set(id, null);
-  engine.brut(id).then((b) => {
+  file = file.then(() => engine.brut(id, garder)).then((b) => {
     const x = b.getChannelData(0), n = Math.ceil(b.duration * PAR_S), out = new Float32Array(n), pas = b.sampleRate / PAR_S;
     for (let i = 0; i < n; i++) {
       let m = 0;
@@ -28,7 +30,7 @@ function picsDe(id: string, pret: () => void): Float32Array | null {
     sources.set(id, b.duration);
     pics.set(id, out);
     pret();
-  }).catch(() => pics.delete(id));
+  }).catch(() => { pics.delete(id); });
   return null;
 }
 
@@ -255,7 +257,7 @@ export default function Timeline(props: {
           g.globalAlpha = efface ? 0.3 : 1;
           g.fillStyle = couleur(t, i);
           g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 5); g.fill();
-          const pk = picsDe(cl.audioId, () => { sale = true; });
+          const pk = picsDe(cl.audioId, t.type === 'instru', () => { sale = true; });
           if (pk) {
             g.fillStyle = '#22090fc8';
             const pas = 3;
