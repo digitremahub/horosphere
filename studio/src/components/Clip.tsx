@@ -31,6 +31,7 @@ export default function Clip() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const el = useRef<HTMLVideoElement>(null);
   const lecture = useRef<{ t0: number; ctx: AudioContext; an: AnalyserNode; arret: () => void } | null>(null);
+  const vide = !projet.pistes.length;
   const total = finProjet(projet);
   const reste = Math.max(0, plan.clipsIA - moi.clipsUtilises);
   const fin = Math.min(duree, Math.max(1, total - debut));
@@ -74,7 +75,8 @@ export default function Clip() {
   useEffect(() => {
     let raf = 0, basse = 0;
     const spectre = new Uint8Array(512);
-    const g = canvas.current!.getContext('2d')!;
+    const g = canvas.current?.getContext('2d');
+    if (!g) return; // projet vide : pas d'aperçu
     const boucle = () => {
       const e = etat.current, l = lecture.current;
       let t = performance.now() / 1000;
@@ -90,7 +92,7 @@ export default function Clip() {
     };
     raf = requestAnimationFrame(boucle);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [vide]);
 
   const generer = async () => {
     if (!plan.clipsIA) return dire('La vidéo IA est dans les forfaits Studio et Pro.', true);
@@ -156,7 +158,7 @@ export default function Clip() {
     } catch (e) { lecture.current = null; dire(message(e)); } finally { setProgres(null); setPrepare(false); veille?.release(); }
   };
 
-  if (!projet.pistes.length) {
+  if (vide) {
     return <section className="bloc"><h2>Il te faut d’abord un son</h2><p style={{ margin: '10px 0 16px' }}>Pose une instru et une voix dans le studio. Le clip se cale ensuite sur ton mix.</p><button className="bouton" onClick={() => aller('studio')}>Ouvrir le studio</button></section>;
   }
   return (

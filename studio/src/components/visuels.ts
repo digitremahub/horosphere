@@ -10,6 +10,8 @@ export const H = 1280;
 
 const alea = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x); };
 
+let logo: HTMLImageElement | undefined;
+
 export function dessiner(g: CanvasRenderingContext2D, o: {
   decor: Decor; t: number; basse: number; spectre: Uint8Array; video?: HTMLVideoElement | null;
   titre: string; artiste: string; ligne: string; filigrane: boolean;
@@ -101,5 +103,10 @@ export function dessiner(g: CanvasRenderingContext2D, o: {
   }
   police(38, 800); g.fillText(lignes(o.titre, L - 110)[0] ?? '', 48, H - 218);
   police(28, 500); g.fillText(o.artiste, 48, H - 176);
-  if (o.filigrane) { police(23, 700); g.globalAlpha = 0.85; g.fillText('Fait avec Cabine', 48, 92); g.globalAlpha = 1; }
+  if (o.filigrane) {
+    logo ??= Object.assign(new Image(), { src: '/embleme.webp' });
+    const pret = logo.complete && logo.naturalWidth > 0;
+    if (pret) g.drawImage(logo, 44, 52, 64, 64);
+    police(23, 700); g.globalAlpha = 0.85; g.fillText('Fait avec Cabine', pret ? 120 : 48, 92); g.globalAlpha = 1;
+  }
 }
