@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
-import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
+import { lireAudio, prisesPerdues, sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Casque } from '@/audio/micro';
 import { diagnostic, enTexte } from '@/audio/diagnostic';
 import { FORCES, type Bilan } from '@/audio/mastering';
@@ -243,6 +243,23 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const reglerPiste = (id: string) => essayer('Réglage de ta voix', async () => {
     if (!(await regler(id))) return dire('Il faut une instru sous cette voix pour régler leur équilibre.');
     dire('Voix réglée devant l’instru. « Annuler » revient en arrière.');
+  });
+  // Prises présentes sur le téléphone mais rattachées à aucun projet.
+  const [perdues, setPerdues] = useState<string[]>([]);
+  useEffect(() => { if (onglet === 'projet') prisesPerdues().then(setPerdues, () => {}); }, [onglet]);
+  const ramener = () => essayer('Récupération des prises', async () => {
+    const ici = new Set(projetRef.current.pistes.flatMap((t) => t.clips.map((c) => c.audioId)));
+    const l: Track[] = [];
+    for (const id of perdues) {
+      const a = ici.has(id) ? undefined : await lireAudio(id);
+      if (!a) continue;
+      l.push({ id: uid(), nom: `Retrouvée ${l.length + 1}`, type: a.canaux.length > 1 ? 'instru' : 'voix', clips: [{ id: uid(), audioId: id, debut: 0, de: 0, duree: a.canaux[0].length / a.sampleRate }], volume: 1, pan: 0, muet: true, solo: false, ...prochaine });
+    }
+    setPerdues([]);
+    if (!l.length) return dire('Ces prises sont déjà dans ton projet.');
+    editer([...projetRef.current.pistes, ...l]);
+    setOnglet('mix');
+    dire(`${l.length} ${l.length > 1 ? 'prises ramenées' : 'prise ramenée'}, en muet. Touche M pour les écouter une par une.`);
   });
   const brutDe = (t: Track) => engine.brut((t.clips.find((c) => c.id === clipId) ?? t.clips[0]).audioId);
   /** La prise entière, telle que le micro l'a captée. MP3 mono : environ 1 Mo par minute. */
@@ -568,6 +585,13 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                 </div>
                 <Reglage nom="Latence" v={decalage} min={-50} max={300} pas={5} affiche={`${decalage} ms`} onChange={(v) => { setDecalage(v); localStorage.setItem('cabine.decalage', String(v)); }} />
                 <p className="petit">Si tes prises tombent toujours en retard sur l’instru, monte la latence.</p>
+                {perdues.length > 0 && (
+                  <section className="groupe">
+                    <h3>Prises à récupérer</h3>
+                    <p className="petit" style={{ margin: '5px 0 8px' }}>{perdues.length > 1 ? `${perdues.length} sons sont encore sur ce téléphone sans être dans un projet.` : 'Un son est encore sur ce téléphone sans être dans un projet.'} Ils sont gardés 30 jours, 3 pour les instrus.</p>
+                    <button className="bouton plein" disabled={occupe} onClick={ramener}>Ramener dans ce projet</button>
+                  </section>
+                )}
                 {!vide && <button className="lien" onClick={async () => { if (confirm(`Supprimer le projet « ${projet.nom} » et toutes ses prises ?`)) { engine.arreter(); await supprimerProjet(projet); retirer(projet.id); } }}>Supprimer le projet</button>}
               </>
             )}

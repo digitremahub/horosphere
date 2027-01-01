@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
-import { listerProjets, nettoyerAudio, sauverProjet } from '@/audio/store';
+import { connaitre, listerProjets, sauverProjet } from '@/audio/store';
 import { PLANS } from '@/lib/plans';
 import { nouveauProjet, type Project } from '@/lib/project';
 import { AppCtx, api, message, type Moi, type Vue } from './ctx';
@@ -32,7 +32,7 @@ export default function App() {
   useEffect(() => {
     recharger();
     listerProjets().then((l) => {
-      nettoyerAudio(l)?.catch(() => {});
+      l.forEach(connaitre);
       const p = l.length ? l : [nouveauProjet()];
       setProjets(p);
       setCourant(p[0].id);
@@ -49,11 +49,45 @@ export default function App() {
   const projet = projets?.find((p) => p.id === courant);
 
   // Sauvegarde peu après la dernière modification.
+  const attente = useRef<Project | null>(null);
+  const derniere = useRef(0);
+  const ecrire = useCallback(() => {
+    const p = attente.current;
+    if (!p) return;
+    attente.current = null;
+    sauverProjet(p).then((fusion) => {
+      if (!fusion) return;
+      setProjets((l) => l && l.map((x) => (x.id !== p.id ? x : x.modifie === p.modifie ? fusion : x)));
+      dire('Projet aussi ouvert dans un autre onglet : les pistes des deux sont gardées.');
+    }, (e) => { attente.current ??= p; dire(`Sauvegarde impossible : ${message(e)}`); });
+  }, [dire]);
   useEffect(() => {
     if (!projet || projet.modifie <= ouverture.current) return;
-    const t = setTimeout(() => sauverProjet(projet).catch((e) => dire(message(e))), 250);
+    if (attente.current && attente.current.id !== projet.id) ecrire();
+    attente.current = projet;
+    // Tout de suite pour un geste isolé ; regroupé quand un curseur bouge.
+    const isole = Date.now() - derniere.current > 800;
+    derniere.current = Date.now();
+    const t = setTimeout(ecrire, isole ? 0 : 250);
     return () => clearTimeout(t);
-  }, [projet, dire]);
+  }, [projet, ecrire]);
+  // App fermée ou mise en arrière-plan : on enregistre sans attendre. Au retour,
+  // on reprend ce qu'un autre onglet a pu changer.
+  useEffect(() => {
+    const change = () => {
+      if (document.visibilityState === 'hidden') return ecrire();
+      if (attente.current || engine.entree) return;
+      listerProjets().then((l) => setProjets((ici) => {
+        if (!ici || attente.current) return ici;
+        const neufs = l.filter((p) => { const m = ici.find((x) => x.id === p.id); return !m || p.modifie > m.modifie; });
+        neufs.forEach(connaitre);
+        return neufs.length ? [...ici.map((x) => neufs.find((n) => n.id === x.id) ?? x), ...neufs.filter((n) => !ici.some((x) => x.id === n.id))] : ici;
+      }), () => {});
+    };
+    document.addEventListener('visibilitychange', change);
+    window.addEventListener('pagehide', ecrire);
+    return () => { document.removeEventListener('visibilitychange', change); window.removeEventListener('pagehide', ecrire); };
+  }, [ecrire]);
 
   const modifier = useCallback((f: (p: Project) => Project) => {
     setProjets((l) => l && l.map((p) => (p.id === courant ? { ...f(p), modifie: Date.now() } : p)));

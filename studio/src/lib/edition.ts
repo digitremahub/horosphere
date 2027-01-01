@@ -60,3 +60,15 @@ export function decalerPiste(t: Track, d: number): Track {
   const reel = Math.max(d, -Math.min(...t.clips.map((c) => c.debut)));
   return { ...t, clips: t.clips.map((c) => ({ ...c, debut: c.debut + reel })) };
 }
+
+/** Deux onglets ont modifié le même projet : on garde le nôtre, plus toutes les
+ *  pistes et tous les morceaux que l'autre est seul à avoir. */
+export function fusionner(nous: Project, autre: Project): Project {
+  const ids = new Set(nous.pistes.map((t) => t.id));
+  const pistes = nous.pistes.map((t) => {
+    const o = autre.pistes.find((x) => x.id === t.id), ici = new Set(t.clips.map((c) => c.id));
+    const plus = o?.clips.filter((c) => !ici.has(c.id)) ?? [];
+    return plus.length ? { ...t, clips: [...t.clips, ...plus] } : t;
+  });
+  return { ...nous, pistes: [...pistes, ...autre.pistes.filter((t) => !ids.has(t.id))], modifie: Math.max(nous.modifie, autre.modifie) + 1 };
+}

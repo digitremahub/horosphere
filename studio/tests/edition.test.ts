@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, pisteLibre, rogner } from '../src/lib/edition.ts';
-import type { Track } from '../src/lib/project.ts';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, fusionner, pisteLibre, rogner } from '../src/lib/edition.ts';
+import type { Project, Track } from '../src/lib/project.ts';
 
 const piste = () => [{ id: 't', clips: [{ id: 'a', audioId: 's', debut: 2, de: 1, duree: 6 }] }] as unknown as Track[];
 const clips = (p: Track[] | null) => p!.flatMap((t) => t.clips);
@@ -36,4 +36,12 @@ test('les pistes vides restent et reçoivent la prise', () => {
   assert.equal(pisteLibre(l, 'w')?.id, 'w');
   assert.equal(pisteLibre(l, 't')?.id, 'v');
   assert.equal(pisteLibre(piste(), 't'), undefined);
+});
+test('deux onglets : aucune piste ni aucun morceau ne se perd', () => {
+  const t = (id: string, ...c: string[]) => ({ id, clips: c.map((x) => ({ id: x })) }) as unknown as Track;
+  const nous = { nom: 'N', modifie: 5, pistes: [t('a', '1'), t('b', '2')] } as unknown as Project;
+  const autre = { nom: 'A', modifie: 9, pistes: [t('a', '1', '3'), t('c', '4')] } as unknown as Project;
+  const f = fusionner(nous, autre);
+  assert.deepEqual(f.pistes.map((x) => [x.id, ...x.clips.map((c) => c.id)].join()), ['a,1,3', 'b,2', 'c,4']);
+  assert.ok(f.nom === 'N' && f.modifie > 9);
 });
