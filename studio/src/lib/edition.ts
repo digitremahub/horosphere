@@ -27,8 +27,8 @@ export function couper(pistes: Track[], id: string, instant: number, nouvelId: s
   if (!c || instant < c.debut + MINI || instant > c.debut + c.duree - MINI) return null;
   const a = instant - c.debut;
   return surClip(pistes, id, () => [
-    { ...c, duree: a },
-    { ...c, id: nouvelId, debut: instant, de: c.de + a, duree: c.duree - a },
+    { ...c, duree: a, fo: undefined },
+    { ...c, fi: undefined, id: nouvelId, debut: instant, de: c.de + a, duree: c.duree - a },
   ]);
 }
 
@@ -38,6 +38,12 @@ export function rogner(c: Clip, bord: 'gauche' | 'droite', instant: number, sour
   if (bord === 'droite') return { ...c, duree: Math.max(MINI, Math.min(source - c.de, instant - c.debut)) };
   const debut = Math.max(0, c.debut - c.de, Math.min(fin - MINI, instant));
   return { ...c, debut, de: c.de + debut - c.debut, duree: fin - debut };
+}
+
+/** Volume du morceau à `t` secondes de son début, fondus compris. */
+export function niveauClip(c: Clip, t: number): number {
+  const fi = c.fi ?? 0, fo = c.fo ?? 0, k = Math.min(1, c.duree / (fi + fo || 1));
+  return (c.gain ?? 1) * Math.max(0, Math.min(1, fi ? t / (fi * k) : 1, fo ? (c.duree - t) / (fo * k) : 1));
 }
 
 export const remplacer = (pistes: Track[], clip: Clip) => surClip(pistes, clip.id, () => [clip]);

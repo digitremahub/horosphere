@@ -1,3 +1,4 @@
+import { FINITION, type Finition } from '../lib/presets.ts';
 import { creerFFT } from './nettoyage.ts';
 
 // Mastering automatique : mesure le mix, décide des réglages, puis applique
@@ -170,24 +171,27 @@ function arrondir(x: Float32Array, gain: number, exces: number, plafond: number)
 /** Retenue permise, en dB : plus la force est haute, plus on accepte d'écraser. */
 export const marge = (cible: number) => (cible <= -14 ? 8 : cible <= -11 ? 12 : 15);
 
-export function masteriser(g0: Float32Array, d0: Float32Array, sr: number, cible: number): { g: Float32Array; d: Float32Array; bilan: Bilan } {
+export function masteriser(g0: Float32Array, d0: Float32Array, sr: number, cible: number, f: Finition = FINITION): { g: Float32Array; d: Float32Array; bilan: Bilan } {
   const avant = lufs(g0, d0, sr);
   if (avant <= -69) throw new Error('silence');
   const g = g0.slice(), d = d0.slice(), eq = equilibre(g, d, sr);
   for (const x of [g, d]) {
     filtrer(x, biquad('passeHaut', 25, 0, 0.707, sr));
     BANDES.forEach((b, i) => { if (eq[i]) filtrer(x, biquad(b.forme, b.f, eq[i], b.q, sr)); });
+    if (f.grave) filtrer(x, biquad('bas', 110, f.grave, 0.707, sr));
+    if (f.medium) filtrer(x, biquad('cloche', 1200, f.medium, 0.7, sr));
+    if (f.aigu) filtrer(x, biquad('haut', 8000, f.aigu, 0.707, sr));
   }
   // Basses au centre : elles tiennent mieux sur une enceinte de téléphone ou en club.
   const cote = new Float32Array(g.length);
   for (let i = 0; i < g.length; i++) cote[i] = (g[i] - d[i]) / 2;
   const net = filtrer(cote, biquad('passeHaut', 110, 0, 0.707, sr), new Float32Array(g.length));
-  for (let i = 0; i < g.length; i++) { const m = (g[i] + d[i]) / 2; g[i] = m + net[i]; d[i] = m - net[i]; }
+  for (let i = 0; i < g.length; i++) { const m = (g[i] + d[i]) / 2; g[i] = m + net[i] * f.largeur; d[i] = m - net[i] * f.largeur; }
   // Plus le morceau a de gros écarts, plus on resserre.
   let pic = 0;
   for (let i = 0; i < g.length; i++) pic = Math.max(pic, Math.abs(g[i]), Math.abs(d[i]));
   const ecart = 20 * Math.log10(pic) - avant;
-  compresser(g, d, sr, lufs(g, d, sr) + 1, ecart > 16 ? 2.4 : ecart > 12 ? 1.9 : 1.4);
+  compresser(g, d, sr, lufs(g, d, sr) + 1, 1 + (ecart > 16 ? 1.4 : ecart > 12 ? 0.9 : 0.4) * 2 * f.comp);
 
   const plafond = 10 ** (-1.2 / 20);
   let haut = 0;

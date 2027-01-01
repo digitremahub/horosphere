@@ -1,5 +1,5 @@
 import type { Propre } from '../audio/nettoyage.ts';
-import type { Reglages } from './presets.ts';
+import type { Finition, Reglages } from './presets.ts';
 import type { Gamme } from '../audio/pitch.ts';
 
 /** Un morceau de prise posé sur la timeline. Temps en secondes. */
@@ -11,6 +11,10 @@ export type Clip = {
   /** Point de départ dans l'enregistrement. */
   de: number;
   duree: number;
+  /** Volume du morceau (1 = inchangé) et fondus, en secondes. */
+  gain?: number;
+  fi?: number;
+  fo?: number;
 };
 
 export type Track = {
@@ -31,6 +35,8 @@ export type Track = {
   propre?: Propre;
   /** Instru : creux laissé à la voix autour de 2,8 kHz, en dB. */
   place?: number;
+  /** Instru : baisse pendant que la voix parle, en dB. */
+  esquive?: number;
   autopitch: { actif: boolean; force: number; vitesse: number };
 };
 
@@ -43,6 +49,8 @@ export type Project = {
   tonique: number;
   gamme: Gamme;
   mastering: string;
+  /** Retouches du master ; absent = aucune. */
+  finition?: Finition;
   pistes: Track[];
   modifie: number;
 };

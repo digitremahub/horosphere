@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
-import { aimanter, finProjet, rogner } from '@/lib/edition';
+import { aimanter, finProjet, niveauClip, rogner } from '@/lib/edition';
 import { getPreset } from '@/lib/presets';
 import type { Clip, Project, Track } from '@/lib/project';
 
@@ -257,7 +257,7 @@ export default function Timeline(props: {
               const a = Math.floor((cl.de + x / k) * PAR_S), b = Math.max(a + 1, Math.floor((cl.de + (x + pas) / k) * PAR_S));
               let m = 0;
               for (let n = a; n < b && n < pk.length; n++) m = Math.max(m, pk[n]);
-              const h = Math.max(1, Math.min(1, m * 1.3) * (hh - 8));
+              const h = Math.max(1, Math.min(1, m * 1.3 * niveauClip(cl, x / k)) * (hh - 8));
               g.fillRect(x0 + x + 1, hy + (hh - h) / 2, 2, h);
             }
           }

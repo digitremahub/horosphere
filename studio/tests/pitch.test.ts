@@ -52,3 +52,14 @@ test('chaque forfait payant garde au moins 40 % du HT même à quota épuisé', 
     assert.ok(margePireCas(p) / ht > 0.4, `${p.nom} ${margePireCas(p).toFixed(2)}`);
   }
 });
+test('transposer change la note, le timbre ne la change pas', () => {
+  const x = voix(() => 220), base = { ...LA, force: 0, vitesse: 0 };
+  for (const n of [-12, -5, 4, 12]) {
+    const f = mediane(detecter(corriger(x, SR, { ...base, transpose: n }), SR));
+    assert.ok(Math.abs(cents(f, 220 * 2 ** (n / 12))) < 12, `${n} : ${f}`);
+  }
+  for (const n of [-6, 5]) {
+    const y = corriger(x, SR, { ...base, formant: n });
+    assert.ok(Math.abs(cents(mediane(detecter(y, SR)), 220)) < 8 && y.every((v) => Math.abs(v) < 1.5), String(n));
+  }
+});

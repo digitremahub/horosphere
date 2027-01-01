@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESETS, RACK, regler, reglagesDe, retoucher, valeursDe } from '../src/lib/presets.ts';
+import { NEUTRE, PRESETS, RACK, regler, reglagesDe, retoucher, valeursDe } from '../src/lib/presets.ts';
 
 test('sans retouche, le preset est intact ; une retouche ne le modifie pas', () => {
-  for (const p of PRESETS) {
+  for (const p of [...PRESETS, NEUTRE]) {
     const avant = JSON.stringify(p);
     assert.equal(regler(p), p);
     assert.equal(JSON.stringify(regler(p, {})), avant);
@@ -23,8 +23,8 @@ test('sans retouche, le preset est intact ; une retouche ne le modifie pas', () 
 test('chaque molette détaillée agit, et seulement sur son effet', () => {
   const p = PRESETS[0], base = JSON.stringify(regler(p, {}));
   for (const { molettes } of RACK) for (const m of molettes) {
-    if (m.cle.endsWith('F') || m.cle === 'mediumQ') continue; // agissent avec leur gain
-    const d = reglagesDe(p)[m.cle], x = m.choix ? 0.5 : d === m.min ? m.max : m.min || (d ? 0 : 1);
+    if (/[FQ]$|^(transpose|formant)$/.test(m.cle)) continue; // agissent avec leur gain
+    const d = reglagesDe(p)[m.cle], x = m.choix ? m.choix.find(([c]) => c !== d)![0] : d === m.min ? m.max : m.min || (d ? 0 : 1);
     assert.notEqual(JSON.stringify(regler(p, retoucher(p, undefined, m.cle, x))), base, m.cle);
   }
   assert.deepEqual(regler(p, { attaque: 50 }).delay, p.delay);

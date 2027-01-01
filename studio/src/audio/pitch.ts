@@ -3,7 +3,7 @@
 // Aucune dépendance au navigateur — tourne dans un worker et dans les tests.
 
 export type Gamme = 'mineure' | 'majeure' | 'chromatique';
-export type PitchOptions = { tonique: number; gamme: Gamme; force: number; vitesse: number };
+export type PitchOptions = { tonique: number; gamme: Gamme; force: number; vitesse: number; /** Demi-tons : hauteur, et timbre (formants) sans changer la note. */ transpose?: number; formant?: number };
 
 const DEGRES: Record<Gamme, number[]> = {
   mineure: [0, 2, 3, 5, 7, 8, 10],
@@ -115,19 +115,19 @@ export function corriger(x: Float32Array, sr: number, o: PitchOptions): Float32A
       cible = proche; // hystérésis : évite de trembler entre deux notes
     }
     glisse = cible + (glisse - cible) * lissage;
-    ratios[i] = 2 ** (((glisse - midi) * o.force) / 12);
+    ratios[i] = 2 ** (((glisse - midi) * o.force + (o.transpose ?? 0)) / 12);
   }
 
   const trame = (ech: number) => Math.min(f0.length - 1, Math.max(0, Math.round(ech / (sr * PAS))));
-  const out = x.slice();
+  const out = x.slice(), timbre = 2 ** ((o.formant ?? 0) / 12);
   // Chaque passage voisé est resynthétisé à part, entre son début et sa fin.
   // Consonnes, souffles et silences restent l'enregistrement d'origine, intact.
   for (let t = 0; t < f0.length; ) {
     if (!f0[t]) { t++; continue; }
     let u = t;
-    let utile = false;
+    let utile = timbre !== 1;
     while (u < f0.length && f0[u]) { utile ||= Math.abs(ratios[u] - 1) > 1e-4; u++; }
-    if (utile) voiser(x, out, Math.max(0, Math.round((t - 0.5) * PAS * sr)), Math.min(x.length, Math.round((u - 0.5) * PAS * sr)), sr, (e) => f0[trame(e)] || f0[t], (e) => ratios[trame(e)]);
+    if (utile) voiser(x, out, Math.max(0, Math.round((t - 0.5) * PAS * sr)), Math.min(x.length, Math.round((u - 0.5) * PAS * sr)), sr, (e) => f0[trame(e)] || f0[t], (e) => ratios[trame(e)], timbre);
     t = u;
   }
   return out;
@@ -146,7 +146,7 @@ const sinc = Array.from({ length: PHASES }, (_, p) => {
   return c.map((v) => v / s);
 });
 
-function voiser(x: Float32Array, out: Float32Array, a: number, b: number, sr: number, f: (e: number) => number, ratio: (e: number) => number) {
+function voiser(x: Float32Array, out: Float32Array, a: number, b: number, sr: number, f: (e: number) => number, ratio: (e: number) => number, timbre: number) {
   // 1. Une marque par période. La période exacte vient de la ressemblance
   //    avec la période précédente, plus stable que le repérage des pics.
   const p0 = sr / f(a);
@@ -188,7 +188,11 @@ function voiser(x: Float32Array, out: Float32Array, a: number, b: number, sr: nu
       const c = marques[k] + i;
       let v = 0;
       // Retarder de ph revient à lire à c - ph, soit (c - 1) + (1 - ph).
-      if (h) for (let j = 0; j < 2 * DEMI; j++) v += h[j] * (x[c - 1 + j - DEMI + 1] ?? 0);
+      if (timbre !== 1) {
+        // Lire le grain plus vite ou plus lentement déplace les formants, pas la note.
+        const p = marques[k] + e * timbre, q = Math.floor(p), s = sinc[Math.min(PHASES - 1, Math.round((p - q) * PHASES))];
+        for (let j = 0; j < 2 * DEMI; j++) v += s[j] * (x[q + j - DEMI + 1] ?? 0);
+      } else if (h) for (let j = 0; j < 2 * DEMI; j++) v += h[j] * (x[c - 1 + j - DEMI + 1] ?? 0);
       else v = x[c] ?? 0;
       som[dst] += v * w;
       poids[dst] += w;

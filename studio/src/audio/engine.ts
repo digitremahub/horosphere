@@ -1,8 +1,8 @@
-import { getMastering, getPreset, regler } from '../lib/presets.ts';
-import { finProjet } from '../lib/edition.ts';
-import type { Project, Track } from '../lib/project.ts';
+import { NEUTRE, getMastering, getPreset, regler } from '../lib/presets.ts';
+import { finProjet, niveauClip } from '../lib/edition.ts';
+import type { Clip, Project, Track } from '../lib/project.ts';
 import { doser, presence, type Balance } from './balance.ts';
-import { chaineMaster, chaineVoix, chaineInstru } from './chain.ts';
+import { RETARD_MASTER, RETARD_PISTE, chaineMaster, chaineVoix, creux } from './chain.ts';
 import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
@@ -31,6 +31,37 @@ async function en48k(b: AudioBuffer): Promise<Float32Array> {
   s.connect(ctx.destination);
   s.start();
   return (await ctx.startRendering()).getChannelData(0);
+}
+
+const PAS_ESQUIVE = 0.02;
+/** Courbe de volume de l'instru, de `de` à la fin : elle s'efface quand une voix parle. */
+function esquive(p: Project, bufs: Map<string, AudioBuffer>[], db: number, de: number, niveau: (t: Track) => number): Float32Array | null {
+  const n = Math.ceil((finProjet(p) - de) / PAS_ESQUIVE) + 1, e = new Float32Array(Math.max(2, n));
+  let fort = 0;
+  p.pistes.forEach((t, i) => {
+    if (t.type !== 'voix' || !niveau(t)) return;
+    for (const c of t.clips) {
+      const b = bufs[i].get(c.audioId)!, x = b.getChannelData(0), l = Math.round(PAS_ESQUIVE * b.sampleRate);
+      for (let k = Math.max(0, Math.ceil((c.debut - de) / PAS_ESQUIVE)); k < n && de + k * PAS_ESQUIVE < c.debut + c.duree; k++) {
+        const a = Math.round((de + k * PAS_ESQUIVE - c.debut + c.de) * b.sampleRate);
+        let s = 0;
+        for (let j = a; j < a + l && j < x.length; j += 4) s += x[j] * x[j];
+        e[k] = Math.max(e[k], Math.sqrt((4 * s) / l));
+        fort = Math.max(fort, e[k]);
+      }
+    }
+  });
+  if (!fort) return null;
+  const bas = 10 ** (-db / 20);
+  let g = 1;
+  // Parcours à rebours puis en avant : l'instru descend juste avant le mot, et remonte en douceur.
+  for (let k = e.length - 2; k >= 0; k--) e[k] = Math.max(e[k], e[k + 1] * 0.3);
+  for (let k = 0; k < e.length; k++) {
+    const voulu = e[k] > fort * 0.08 ? bas : 1;
+    g += (voulu - g) * (voulu < g ? 0.5 : 0.07);
+    e[k] = g;
+  }
+  return e;
 }
 
 /** `etroit` : le micro n'a rien capté dans les aigus (Bluetooth, mode appel). */
@@ -128,10 +159,11 @@ export class Engine {
   private async buffer(audioId: string, t: Track, p: Project): Promise<AudioBuffer> {
     const brut = await this.brut(audioId);
     const propre = { ...PROPRE, ...t.propre };
-    if (t.type === 'instru' || (!t.autopitch.actif && !propre.actif)) return brut;
+    const transpose = t.reglages?.transpose ?? 0, formant = t.reglages?.formant ?? 0, hauteur = t.autopitch.actif || transpose !== 0 || formant !== 0;
+    if (t.type === 'instru' || (!hauteur && !propre.actif)) return brut;
     const o = {
       propre: propre.actif ? propre : null,
-      pitch: t.autopitch.actif ? { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.force, vitesse: t.autopitch.vitesse } : null,
+      pitch: hauteur ? { tonique: p.tonique, gamme: p.gamme, force: t.autopitch.actif ? t.autopitch.force : 0, vitesse: t.autopitch.vitesse, transpose, formant } : null,
     };
     const cle = audioId + JSON.stringify(o);
     let r = this.corriges.get(cle);
@@ -155,7 +187,7 @@ export class Engine {
 
   private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number, nu = false) {
     const plat = nu ? ctx.createGain() : null;
-    const master = plat ? { entree: plat as AudioNode, sortie: plat as AudioNode } : chaineMaster(ctx, getMastering(p.mastering));
+    const master = plat ? { entree: plat as AudioNode, sortie: plat as AudioNode } : chaineMaster(ctx, getMastering(p.mastering), p.finition);
     const sources: AudioScheduledSourceNode[] = [];
     const gains = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
     p.pistes.forEach((t, i) => {
@@ -163,15 +195,19 @@ export class Engine {
       gain.gain.value = this.niveau(t, p);
       const pan = ctx.createStereoPanner();
       pan.pan.value = t.pan;
-      let entree: AudioNode = gain;
-      if (t.type === 'voix') {
-        const c = chaineVoix(ctx, regler(getPreset(t.preset), t.reglages), p.bpm, t.effets);
-        entree = c.entree;
-        c.sortie.connect(gain);
-      } else {
-        const c = chaineInstru(ctx, t.place, t.reglages);
-        if (c) { entree = c.entree; c.sortie.connect(gain); }
+      const instru = t.type === 'instru';
+      const { entree, sortie, lfos } = chaineVoix(ctx, regler(instru ? NEUTRE : getPreset(t.preset), t.reglages), p.bpm, t.effets, quand, de);
+      sources.push(...lfos);
+      let bout = sortie;
+      if (instru && t.place) bout = bout.connect(creux(ctx, t.place));
+      const suivi = instru && t.esquive ? esquive(p, bufs, t.esquive, de, (x) => this.niveau(x, p)) : null;
+      if (suivi) {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(suivi[0], 0);
+        g.gain.setValueCurveAtTime(suivi, quand + RETARD_PISTE, suivi.length * PAS_ESQUIVE);
+        bout = bout.connect(g);
       }
+      bout.connect(gain);
       gain.connect(pan).connect(master.entree);
       gains.set(t.id, { gain, pan });
       for (const c of t.clips) {
@@ -183,10 +219,10 @@ export class Engine {
         src.buffer = bufs[i].get(c.audioId)!;
         // Fondu de 4 ms à chaque bord : une coupe franche ferait un clic.
         const bord = ctx.createGain();
-        const f = Math.min(0.004, reste / 2);
+        const f = Math.min(0.004, reste / 2), reduit = Math.min(1, c.duree / ((c.fi ?? 0) + (c.fo ?? 0) || 1));
         bord.gain.setValueAtTime(0, t0);
-        bord.gain.linearRampToValueAtTime(1, t0 + f);
-        bord.gain.setValueAtTime(1, t0 + reste - f);
+        for (const x of [passe + f, (c.fi ?? 0) * reduit, c.duree - (c.fo ?? 0) * reduit, c.duree - f].filter((x) => x >= passe + f && x <= c.duree - f).sort((a, b) => a - b))
+          bord.gain.linearRampToValueAtTime(niveauClip(c, x), t0 + x - passe);
         bord.gain.linearRampToValueAtTime(0, t0 + reste);
         src.connect(bord).connect(entree);
         src.start(t0, c.de + passe, reste);
@@ -321,7 +357,8 @@ export class Engine {
       this.entree = ctx.createAnalyser();
       this.entree.fftSize = 512;
       src.connect(this.entree);
-      const ok = await this.jouer(p, de, 4, fond);
+      // Le fond mixé contient le retard des effets : on le saute, pour chanter pile sur le temps.
+      const ok = await this.jouer(p, de, 4, fond, fond ? RETARD_PISTE + RETARD_MASTER : 0);
       if (!ok) throw new Error('Enregistrement annulé.');
       const annonce = ctx.outputLatency || ctx.baseLatency || 0;
       // Beaucoup de téléphones n'annoncent pas le retard du Bluetooth.
@@ -388,6 +425,23 @@ export class Engine {
     return ctx.startRendering();
   }
 
+  /** Rejoue un morceau à l'envers ou à une autre vitesse, dans un nouvel enregistrement. */
+  async refaire(c: Clip, o: { envers?: boolean; vitesse?: number }): Promise<AudioBuffer> {
+    const b = await this.brut(c.audioId), v = o.vitesse ?? 1, a = Math.round(c.de * b.sampleRate), n = Math.min(b.length - a, Math.round(c.duree * b.sampleRate));
+    const court = new AudioBuffer({ length: n, numberOfChannels: b.numberOfChannels, sampleRate: b.sampleRate });
+    for (let k = 0; k < b.numberOfChannels; k++) {
+      const x = b.getChannelData(k).slice(a, a + n);
+      court.copyToChannel(o.envers ? x.reverse() : x, k);
+    }
+    if (v === 1) return court;
+    const ctx = new OfflineAudioContext(b.numberOfChannels, Math.ceil(n / v), b.sampleRate), s = ctx.createBufferSource();
+    s.buffer = court;
+    s.playbackRate.value = v;
+    s.connect(ctx.destination);
+    s.start();
+    return ctx.startRendering();
+  }
+
   /** Écoute la prise et l'instru au même endroit, et rend le dosage qui met la voix devant. */
   async equilibrer(p: Project, id: string): Promise<Balance | null> {
     const voix = p.pistes.find((t) => t.id === id);
@@ -412,7 +466,7 @@ export class Engine {
 
   private dernier?: { cle: string; son: AudioBuffer; bilan: Bilan };
   /** Tout ce qui change le son du morceau : sert à savoir si un master est encore à jour. */
-  cleMaster(p: Project) { return JSON.stringify([p.mastering, p.bpm, p.tonique, p.gamme, p.pistes.map(({ nom: _, ...t }) => t)]); }
+  cleMaster(p: Project) { return JSON.stringify([p.mastering, p.finition, p.bpm, p.tonique, p.gamme, p.pistes.map(({ nom: _, ...t }) => t)]); }
 
   /** Mastering automatique. Gardé en mémoire tant que le morceau ne change pas. */
   async masteriser(p: Project): Promise<{ son: AudioBuffer; bilan: Bilan }> {
@@ -426,7 +480,7 @@ export class Engine {
         const rate = (txt: string) => rej(new Error(/silence/.test(txt) ? 'Le morceau est silencieux : vérifie les volumes et les pistes muettes.' : 'Le mastering a échoué. Réessaie.'));
         w.onmessage = (e) => (e.data.erreur ? rate(e.data.erreur) : res(e.data));
         w.onerror = (e) => rate(e.message ?? '');
-        w.postMessage({ g, d, sr: b.sampleRate, cible: FORCES[p.mastering].lufs });
+        w.postMessage({ g, d, sr: b.sampleRate, cible: p.finition?.lufs ?? FORCES[p.mastering].lufs, finition: p.finition });
       });
       const son = new AudioBuffer({ length: r.g.length, numberOfChannels: 2, sampleRate: b.sampleRate });
       son.copyToChannel(r.g, 0);

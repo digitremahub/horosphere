@@ -1,4 +1,4 @@
-import type { Mastering, Reglages, VoicePreset } from '../lib/presets.ts';
+import { FINITION, type Finition, type Mastering, type VoicePreset } from '../lib/presets.ts';
 
 // Chaîne d'effets construite à l'identique pour l'écoute (AudioContext) et
 // l'export (OfflineAudioContext) : ce qu'on entend est ce qu'on exporte.
@@ -29,15 +29,29 @@ function impulsion(ctx: BaseAudioContext, duree: number): AudioBuffer {
   return b;
 }
 
-function courbe(k: number) {
-  const c = new Float32Array(2048);
-  const drive = 1 + k * 8;
+function courbe(k: number, type = 0) {
+  const c = new Float32Array(2048), drive = 1 + k * 8, pas = 2 ** (7 - 5.5 * k);
   for (let i = 0; i < c.length; i++) {
     const x = (i / (c.length - 1)) * 2 - 1;
-    c[i] = (1 - k) * x + (k * Math.tanh(drive * x)) / Math.tanh(drive);
+    const sale = type === 1 ? Math.max(-0.8, Math.min(0.8, x * drive))
+      : type === 2 ? Math.sign(x) * (1 - Math.exp(-Math.abs(x) * drive * (x > 0 ? 2 : 1.2))) * 0.8
+      : type === 3 ? Math.round(x * pas) / pas
+      : Math.tanh(drive * x) / Math.tanh(drive);
+    c[i] = type === 3 ? sale : (1 - k) * x + k * sale;
   }
   return c;
 }
+
+/** Retard propre à chaque compresseur du navigateur (il anticipe les pointes). */
+export const LATENCE = 0.006;
+/** Retard d'une piste, puis du master : le même pour toutes, sinon la voix traîne. */
+export const RETARD_PISTE = 2 * LATENCE, RETARD_MASTER = 2 * LATENCE;
+
+const retarder = (ctx: BaseAudioContext, s: number) => {
+  const d = ctx.createDelay(0.1);
+  d.delayTime.value = s;
+  return d;
+};
 
 function filtre(ctx: BaseAudioContext, type: BiquadFilterType, f: number, gain = 0, q = 0.707) {
   const n = ctx.createBiquadFilter();
@@ -48,36 +62,87 @@ function filtre(ctx: BaseAudioContext, type: BiquadFilterType, f: number, gain =
   return n;
 }
 
-export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, effets: number) {
-  const nodes: AudioNode[] = [filtre(ctx, 'highpass', p.coupeBas)];
-  if (p.coupeHaut) nodes.push(filtre(ctx, 'lowpass', p.coupeHaut));
-  for (const [f, g, q] of p.eq) nodes.push(filtre(ctx, 'peaking', f, g, q));
-  // Deux étages : le premier rattrape les pointes, le second tient la voix
-  // devant l'instru. Un seul compresseur poussé fort s'entendrait pomper.
-  const crete = ctx.createDynamicsCompressor();
-  crete.threshold.value = Math.min(0, p.comp.seuil + 6);
-  crete.ratio.value = p.comp.ratio < 2 ? p.comp.ratio : 4;
-  crete.attack.value = 0.002;
-  crete.release.value = 0.06;
-  crete.knee.value = 6;
-  nodes.push(crete);
-  const comp = ctx.createDynamicsCompressor();
-  comp.threshold.value = p.comp.seuil;
-  comp.ratio.value = p.comp.ratio;
-  comp.attack.value = p.comp.attaque;
-  comp.release.value = p.comp.relache;
-  comp.knee.value = p.comp.genou ?? 8;
-  nodes.push(comp);
+/** `quand` et `de` calent les effets rythmés sur le morceau. `lfos` est à arrêter avec la lecture. */
+export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, effets: number, quand = 0, de = 0) {
+  const lfos: AudioScheduledSourceNode[] = [], m = p.plus;
+  const lfo = (hz: number, prof: number, vers: AudioParam) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = hz;
+    g.gain.value = prof;
+    o.connect(g).connect(vers);
+    o.start();
+    lfos.push(o);
+  };
+  /** Une onde par `temps` noires, toujours au même endroit de la mesure. */
+  const rythme = (temps: number, prof: number, vers: AudioParam) => {
+    const periode = (temps * 60) / bpm, n = Math.round(periode * ctx.sampleRate), b = ctx.createBuffer(1, n, ctx.sampleRate), x = b.getChannelData(0);
+    for (let i = 0; i < n; i++) x[i] = Math.cos((2 * Math.PI * i) / n);
+    const s = ctx.createBufferSource(), g = ctx.createGain();
+    s.buffer = b;
+    s.loop = true;
+    g.gain.value = prof;
+    s.connect(g).connect(vers);
+    s.start(quand, de % periode);
+    lfos.push(s);
+  };
+  const entree = ctx.createGain();
+  let bout: AudioNode = entree;
+  const suite = (n: AudioNode) => { bout.connect(n); bout = n; };
+  if (p.coupeBas > 20) suite(filtre(ctx, 'highpass', p.coupeBas));
+  if (p.coupeHaut) suite(filtre(ctx, 'lowpass', p.coupeHaut));
+  for (const [f, g, q] of p.eq) suite(filtre(ctx, 'peaking', f, g, q));
+  if (p.neutre && p.comp.ratio <= 1) suite(retarder(ctx, RETARD_PISTE));
+  else {
+    const avant = bout;
+    // Deux étages : le premier rattrape les pointes, le second tient la voix
+    // devant l'instru. Un seul compresseur poussé fort s'entendrait pomper.
+    const crete = ctx.createDynamicsCompressor();
+    crete.threshold.value = Math.min(0, p.comp.seuil + 6);
+    crete.ratio.value = p.comp.ratio < 2 ? p.comp.ratio : 4;
+    crete.attack.value = 0.002;
+    crete.release.value = 0.06;
+    crete.knee.value = 6;
+    suite(crete);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = p.comp.seuil;
+    comp.ratio.value = p.comp.ratio;
+    comp.attack.value = p.comp.attaque;
+    comp.release.value = p.comp.relache;
+    comp.knee.value = p.comp.genou ?? 8;
+    suite(comp);
+    if (m && m.melange < 1) {
+      // Compression parallèle : le son d'origine, remis en phase, reste dessous.
+      const som = ctx.createGain(), sec = ctx.createGain(), mouille = ctx.createGain();
+      sec.gain.value = 1 - m.melange;
+      mouille.gain.value = m.melange;
+      avant.connect(retarder(ctx, RETARD_PISTE)).connect(sec).connect(som);
+      bout.connect(mouille).connect(som);
+      bout = som;
+    }
+  }
   // L'air vient après la compression, sinon elle le mange.
-  if (p.air) nodes.push(filtre(ctx, 'highshelf', p.airF ?? 9000, p.air));
+  if (p.air) suite(filtre(ctx, 'highshelf', p.airF ?? 9000, p.air));
   if (p.saturation) {
     const s = ctx.createWaveShaper();
-    s.curve = courbe(p.saturation);
-    s.oversample = '2x';
-    nodes.push(s);
+    s.curve = courbe(p.saturation, m?.distType);
+    s.oversample = m?.distType === 3 ? 'none' : '2x';
+    suite(s);
+    if (m && m.distTon < 20000) suite(filtre(ctx, 'lowpass', m.distTon));
   }
-  nodes.reduce((a, b) => (a.connect(b), b));
-  const sec = nodes[nodes.length - 1];
+  if (m?.phaser) {
+    const som = ctx.createGain(), g = ctx.createGain(), avant = bout;
+    som.gain.value = 1 / (1 + m.phaser * 0.6);
+    g.gain.value = m.phaser;
+    for (const f of [350, 800, 1600, 3200]) {
+      const ap = filtre(ctx, 'allpass', f, 0, 0.6);
+      lfo(m.phaserVitesse, f * 0.6, ap.frequency);
+      suite(ap);
+    }
+    bout.connect(g).connect(som);
+    avant.connect(som);
+    bout = som;
+  }
+  const sec = bout;
   const sortie = ctx.createGain();
   sortie.gain.value = p.gain;
   sec.connect(sortie);
@@ -91,12 +156,7 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
     for (const [pan, ms, hz] of [[-1, 13, 0.31], [1, 21, 0.23]]) {
       const d = ctx.createDelay(0.1);
       d.delayTime.value = ms / 1000;
-      const lfo = ctx.createOscillator();
-      lfo.frequency.value = hz;
-      const prof = ctx.createGain();
-      prof.gain.value = 0.0015;
-      lfo.connect(prof).connect(d.delayTime);
-      lfo.start();
+      lfo(hz, 0.0015, d.delayTime);
       const st = ctx.createStereoPanner();
       st.pan.value = pan;
       sec.connect(d).connect(envoi(p.largeur * 0.7)).connect(st).connect(sortie);
@@ -141,26 +201,41 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
     sec.connect(hp);
     bout.connect(c).connect(envoi(p.reverb.niveau * 2)).connect(sortie);
   }
-  return { entree: nodes[0], sortie };
+  if (m?.chorus) {
+    for (const [pan, sens] of [[-0.8, 1], [0.8, -1]]) {
+      const d = retarder(ctx, m.chorusDelai / 1000), st = ctx.createStereoPanner(), r = ctx.createGain();
+      lfo(m.chorusVitesse, (sens * m.chorusProf * Math.min(6, m.chorusDelai * 0.7)) / 1000, d.delayTime);
+      st.pan.value = pan;
+      r.gain.value = m.chorusRetour;
+      sec.connect(d);
+      if (m.chorusRetour) d.connect(r).connect(d);
+      d.connect(envoi(m.chorus * 0.8)).connect(st).connect(sortie);
+    }
+  }
+  let fin: AudioNode = sortie;
+  if (m?.trem) {
+    const g = ctx.createGain();
+    g.gain.value = 1 - m.trem / 2;
+    rythme(m.tremTemps, m.trem / 2, g.gain);
+    fin = fin.connect(g);
+  }
+  if (m?.pano) {
+    const st = ctx.createStereoPanner();
+    rythme(m.panoTemps, m.pano, st.pan);
+    fin = fin.connect(st);
+  }
+  return { entree: entree as AudioNode, sortie: fin, lfos };
 }
 
-/** Instru : tonalité, et creux là où se comprennent les mots. */
-export function chaineInstru(ctx: BaseAudioContext, place = 0, r: Reglages = {}) {
-  const l: AudioNode[] = [];
-  if (r.grave) l.push(filtre(ctx, 'lowshelf', 160, r.grave));
-  if (r.medium) l.push(filtre(ctx, 'peaking', 1200, r.medium, 0.7));
-  if (r.aigu) l.push(filtre(ctx, 'highshelf', 7000, r.aigu));
-  if (place) l.push(filtre(ctx, 'peaking', 2800, -place, 0.7));
-  for (let i = 1; i < l.length; i++) l[i - 1].connect(l[i]);
-  return l.length ? { entree: l[0], sortie: l[l.length - 1] } : null;
-}
+/** Instru : creux là où se comprennent les mots. */
+export const creux = (ctx: BaseAudioContext, db: number) => filtre(ctx, 'peaking', 2800, -db, 0.7);
 
-export function chaineMaster(ctx: BaseAudioContext, m: Mastering) {
-  const grave = filtre(ctx, 'lowshelf', 110, m.grave);
-  const aigu = filtre(ctx, 'highshelf', 8000, m.aigu);
+export function chaineMaster(ctx: BaseAudioContext, m: Mastering, f: Finition = FINITION) {
+  const grave = filtre(ctx, 'lowshelf', 110, m.grave + f.grave);
+  const aigu = filtre(ctx, 'highshelf', 8000, m.aigu + f.aigu);
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = m.seuil;
-  comp.ratio.value = m.ratio;
+  comp.ratio.value = 1 + (m.ratio - 1) * 2 * f.comp;
   comp.attack.value = 0.02;
   comp.release.value = 0.2;
   const pousse = ctx.createGain();
@@ -174,6 +249,18 @@ export function chaineMaster(ctx: BaseAudioContext, m: Mastering) {
   const volume = ctx.createGain();
   // Le compresseur Web Audio remonte tout seul le niveau : on redescend un peu.
   volume.gain.value = 0.8;
-  grave.connect(aigu).connect(comp).connect(pousse).connect(lim).connect(volume);
+  let eq: AudioNode = grave.connect(aigu);
+  if (f.medium) eq = eq.connect(filtre(ctx, 'peaking', 1200, f.medium, 0.7));
+  if (f.largeur !== 1) {
+    // Gauche = milieu + côté × largeur, et l'inverse à droite.
+    const sep = ctx.createChannelSplitter(2), join = ctx.createChannelMerger(2), a = (1 + f.largeur) / 2, b = (1 - f.largeur) / 2;
+    const stereo = ctx.createGain();
+    stereo.channelCount = 2;
+    stereo.channelCountMode = 'explicit';
+    eq.connect(stereo).connect(sep);
+    for (const de of [0, 1]) for (const vers of [0, 1]) { const g = ctx.createGain(); g.gain.value = de === vers ? a : b; sep.connect(g, de); g.connect(join, 0, vers); }
+    eq = join;
+  }
+  eq.connect(comp).connect(pousse).connect(lim).connect(volume);
   return { entree: grave as AudioNode, sortie: volume as AudioNode };
 }

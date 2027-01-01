@@ -36,6 +36,19 @@ export type VoicePreset = {
   delay?: { temps: number; retour: number; niveau: number; bas?: number; haut?: number; pingpong?: boolean };
   reverb?: { duree: number; niveau: number; pre?: number; bas?: number; haut?: number };
   gain: number;
+  plus?: Record<Plus, number>;
+  /** Instru : aucun traitement tant qu'on ne touche à rien. */
+  neutre?: boolean;
+};
+
+const PLUS: Record<Plus, number> = {
+  melange: 1, distType: 0, distTon: 20000, chorus: 0, chorusVitesse: 0.8, chorusProf: 0.5, chorusDelai: 15, chorusRetour: 0,
+  phaser: 0, phaserVitesse: 0.5, trem: 0, tremTemps: 0.5, pano: 0, panoTemps: 2,
+};
+/** Point de départ d'une instru. */
+export const NEUTRE: VoicePreset = {
+  slug: 'neutre', genre: 'rap', nom: 'Instru', description: '', gratuit: true, pitch: { actif: false, force: 0, vitesse: 0 },
+  coupeBas: 20, eq: [], air: 0, comp: { seuil: -10, ratio: 1, attaque: 0.01, relache: 0.15 }, saturation: 0, largeur: 0, gain: 1, neutre: true,
 };
 
 export const PRESETS: VoicePreset[] = [
@@ -136,7 +149,11 @@ type Detail =
   | 'coupeBas' | 'coupeHaut' | 'graveF' | 'mediumF' | 'mediumQ' | 'aiguF'
   | 'seuil' | 'ratio' | 'attaque' | 'relache' | 'genou' | 'sortie'
   | 'delayTemps' | 'delayRetour' | 'delayBas' | 'delayHaut' | 'pingpong'
-  | 'reverbDuree' | 'reverbPre' | 'reverbBas' | 'reverbHaut';
+  | 'reverbDuree' | 'reverbPre' | 'reverbBas' | 'reverbHaut'
+  | 'graveQ' | 'pres' | 'presF' | Plus | 'transpose' | 'formant';
+/** Effets qu'aucun preset n'utilise d'origine. */
+type Plus = 'melange' | 'distType' | 'distTon' | 'chorus' | 'chorusVitesse' | 'chorusProf' | 'chorusDelai' | 'chorusRetour'
+  | 'phaser' | 'phaserVitesse' | 'trem' | 'tremTemps' | 'pano' | 'panoTemps';
 export type Cle = Rapide | Detail;
 export type Reglages = Partial<Record<Cle, number>>;
 
@@ -151,10 +168,11 @@ export const reglagesDe = (p: VoicePreset): Required<Reglages> => ({
   grave: 0, medium: 0, aigu: 0,
   comp: (-p.comp.seuil - 10) / 30, satu: p.saturation, largeur: p.largeur,
   echo: (p.delay?.niveau ?? 0) / ECHO_MAX, reverb: (p.reverb?.niveau ?? 0) / REVERB_MAX,
-  coupeBas: p.coupeBas, coupeHaut: p.coupeHaut ?? OUVERT, graveF: 180, mediumF: 1500, mediumQ: 0.7, aiguF: 9000,
+  coupeBas: p.coupeBas, coupeHaut: p.coupeHaut ?? OUVERT, graveF: p.neutre ? 90 : 180, graveQ: 0.7, pres: 0, presF: 4000, mediumF: 1500, mediumQ: 0.7, aiguF: 9000,
   seuil: p.comp.seuil, ratio: p.comp.ratio, attaque: p.comp.attaque * 1000, relache: p.comp.relache * 1000, genou: 8, sortie: enDb(p.gain),
   delayTemps: p.delay?.temps ?? 1, delayRetour: p.delay?.retour ?? 0.28, delayBas: 350, delayHaut: 3500, pingpong: 0,
   reverbDuree: p.reverb?.duree ?? 1.4, reverbPre: 0, reverbBas: 300, reverbHaut: OUVERT,
+  ...PLUS, transpose: 0, formant: 0,
 });
 /** Valeurs réellement appliquées, retouches comprises. */
 export function valeursDe(p: VoicePreset, r?: Reglages): Required<Reglages> {
@@ -163,13 +181,14 @@ export function valeursDe(p: VoicePreset, r?: Reglages): Required<Reglages> {
   if (r?.comp !== undefined) { v.seuil = r.seuil ?? arrondi(-10 - 30 * r.comp, 2); v.ratio = r.ratio ?? arrondi(1 + 9 * r.comp, 10); }
   return v;
 }
+const MERES: Partial<Record<Cle, string[]>> = { echo: ['delay', 'pingpong'], reverb: ['reverb'], satu: ['dist'], chorus: ['chorus'], phaser: ['phaser'], trem: ['trem'], pano: ['pano'] };
 /** Tourne une molette, en gardant l'ensemble cohérent. */
 export function retoucher(p: VoicePreset, r: Reglages | undefined, k: Cle, x: number): Reglages {
   const q: Reglages = { ...r, [k]: x }, v = valeursDe(p, r);
   if (k === 'comp') { delete q.seuil; delete q.ratio; }
   // Régler un effet éteint l'allume, sinon la molette semblerait morte.
-  if ((k.startsWith('delay') || k === 'pingpong') && !v.echo) q.echo = 0.25;
-  if (k.startsWith('reverb') && k !== 'reverb' && !v.reverb) q.reverb = 0.2;
+  const mere = (Object.keys(MERES) as Cle[]).find((m) => m !== k && MERES[m]!.some((d) => k.startsWith(d)));
+  if (mere && !v[mere]) q[mere] = 0.3;
   return q;
 }
 
@@ -178,8 +197,10 @@ export function regler(p: VoicePreset, r?: Reglages): VoicePreset {
   if (!r) return p;
   const v = valeursDe(p, r), a = (...k: Cle[]) => k.some((x) => r[x] !== undefined);
   const q: VoicePreset = { ...p, eq: [...p.eq] };
-  if (r.grave) q.eq.push([v.graveF, r.grave, 0.7]);
+  if (r.grave) q.eq.push([v.graveF, r.grave, v.graveQ]);
   if (r.medium) q.eq.push([v.mediumF, r.medium, v.mediumQ]);
+  if (r.pres) q.eq.push([v.presF, r.pres, 0.8]);
+  if (a(...(Object.keys(PLUS) as Plus[]))) q.plus = v;
   if (r.aigu) q.air = p.air + r.aigu;
   if (a('aiguF')) q.airF = v.aiguF;
   if (a('coupeBas')) q.coupeBas = v.coupeBas;
@@ -199,6 +220,7 @@ export function regler(p: VoicePreset, r?: Reglages): VoicePreset {
 const fr = (v: number) => String(v).replace('.', ',').replace('-', '−');
 const pc = (v: number) => `${Math.round(v * 100)} %`, dB = (v: number) => `${v > 0 ? '+' : ''}${fr(v)} dB`, ms = (v: number) => `${fr(v)} ms`;
 const hz = (v: number) => (v >= 1000 ? `${fr(arrondi(v / 1000, 10))} kHz` : `${Math.round(v)} Hz`);
+const demi = (v: number) => `${v > 0 ? '+' : ''}${fr(v)} ½t`;
 /** Temps du delay, en noires. */
 export const TEMPS_DELAY: [number, string][] = [[0.25, '1/16'], [1 / 3, '1/8 T'], [0.5, '1/8'], [0.75, '1/8 pt'], [1, '1/4'], [1.5, '1/4 pt'], [2, '1/2'], [4, '1/1']];
 
@@ -210,18 +232,30 @@ const freq = (cle: Cle, nom: string, min: number, max: number) => M(cle, nom, mi
 export const RACK: { slug: string; nom: string; molettes: Molettes[] }[] = [
   { slug: 'rapide', nom: 'Rapide', molettes: [ton('grave', 'Graves'), ton('medium', 'Médiums'), ton('aigu', 'Aigus'), part('comp', 'Compression'), part('satu', 'Saturation'), part('echo', 'Delay'), part('reverb', 'Reverb'), part('largeur', 'Largeur')] },
   { slug: 'eq', nom: 'Égaliseur', molettes: [
-    freq('coupeBas', 'Coupe-bas', 20, 600), ton('grave', 'Graves'), freq('graveF', 'Graves à', 60, 500), ton('medium', 'Médiums'),
-    freq('mediumF', 'Médiums à', 400, 5000), M('mediumQ', 'Finesse', 0.3, 5, 0.1, fr), ton('aigu', 'Aigus'), freq('aiguF', 'Aigus à', 3000, 15000),
+    freq('coupeBas', 'Coupe-bas', 20, 600), ton('grave', 'Graves'), freq('graveF', 'Graves à', 40, 500), M('graveQ', 'Finesse gr.', 0.3, 5, 0.1, fr), ton('medium', 'Médiums'),
+    freq('mediumF', 'Médiums à', 400, 5000), M('mediumQ', 'Finesse méd.', 0.3, 5, 0.1, fr), ton('pres', 'Présence'), freq('presF', 'Présence à', 2000, 9000), ton('aigu', 'Aigus'), freq('aiguF', 'Aigus à', 3000, 15000),
     freq('coupeHaut', 'Coupe-haut', 2000, OUVERT)] },
   { slug: 'comp', nom: 'Compresseur', molettes: [
     M('seuil', 'Seuil', -50, 0, 0.5, dB), M('ratio', 'Ratio', 1, 20, 0.1, (v) => `${fr(arrondi(v, 10))}:1`, { log: true }), M('attaque', 'Attaque', 1, 100, 1, ms, { log: true }), M('relache', 'Relâche', 20, 800, 1, ms, { log: true }),
-    M('genou', 'Douceur', 0, 30, 1, (v) => `${v} dB`), ton('sortie', 'Sortie')] },
+    M('genou', 'Douceur', 0, 30, 1, (v) => `${v} dB`), part('melange', 'Mélange'), ton('sortie', 'Sortie')] },
   { slug: 'delay', nom: 'Delay', molettes: [
     part('echo', 'Niveau'), M('delayTemps', 'Temps', 0, 0, 1, String, { choix: TEMPS_DELAY }), M('delayRetour', 'Répétitions', 0, 0.85, 0.01, pc), freq('delayBas', 'Coupe-bas', 50, 1500), freq('delayHaut', 'Coupe-haut', 1000, 12000)] },
   { slug: 'reverb', nom: 'Reverb', molettes: [
     part('reverb', 'Niveau'), M('reverbDuree', 'Durée', 0.2, 6, 0.1, (v) => `${fr(v)} s`), M('reverbPre', 'Pré-délai', 0, 150, 5, ms), freq('reverbBas', 'Coupe-bas', 50, 1500), freq('reverbHaut', 'Coupe-haut', 1000, OUVERT)] },
-  { slug: 'couleur', nom: 'Couleur', molettes: [part('satu', 'Saturation'), part('largeur', 'Largeur'), ton('sortie', 'Sortie')] },
+  { slug: 'dist', nom: 'Distorsion', molettes: [
+    part('satu', 'Dose'), M('distType', 'Type', 0, 0, 1, String, { choix: [[0, 'Chaude'], [1, 'Dure'], [2, 'Fuzz'], [3, 'Bits']] }), freq('distTon', 'Coupe-haut', 1000, OUVERT), ton('sortie', 'Sortie')] },
+  { slug: 'mod', nom: 'Modulation', molettes: [
+    part('chorus', 'Chorus'), M('chorusVitesse', 'Vitesse', 0.1, 8, 0.1, (v) => `${fr(v)} Hz`, { log: true }), part('chorusProf', 'Profondeur'), M('chorusDelai', 'Retard', 3, 30, 1, ms),
+    M('chorusRetour', 'Flanger', 0, 0.85, 0.01, pc), part('phaser', 'Phaser'), M('phaserVitesse', 'Vit. phaser', 0.1, 8, 0.1, (v) => `${fr(v)} Hz`, { log: true })] },
+  { slug: 'espace', nom: 'Mouvement', molettes: [
+    part('largeur', 'Largeur'), part('pano', 'Auto-pan'), M('panoTemps', 'Temps pan', 0, 0, 1, String, { choix: TEMPS_DELAY }), part('trem', 'Trémolo'), M('tremTemps', 'Temps trém.', 0, 0, 1, String, { choix: TEMPS_DELAY })] },
+  { slug: 'hauteur', nom: 'Hauteur', molettes: [
+    M('transpose', 'Transposer', -12, 12, 1, demi), M('formant', 'Timbre', -6, 6, 0.5, demi)] },
 ];
+
+/** Réglages du master, ajoutés à ceux du mastering choisi. */
+export type Finition = { grave: number; medium: number; aigu: number; comp: number; largeur: number; lufs?: number };
+export const FINITION: Finition = { grave: 0, medium: 0, aigu: 0, comp: 0.5, largeur: 1 };
 
 /** Preset gardé par l'utilisateur, avec nettoyage et AutoPitch. */
 export type MonPreset = { id: string; nom: string } & Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;

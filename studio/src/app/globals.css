@@ -90,7 +90,7 @@ label.pad { cursor: pointer; }
 .onglets button { height: 36px; font-size: 12.5px; font-weight: 600; color: var(--texte-2); border-bottom: 2px solid transparent; }
 .onglets button[aria-selected=true] { color: var(--texte); border-color: var(--soleil); }
 .panneau { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px 14px; background: var(--fond-2); }
-.statut { flex: none; padding: 0 12px 7px; font-size: 12px; line-height: 1.3; color: var(--texte-2); min-height: 23px; }
+.statut { flex: none; padding: 0 12px 7px; font-size: 12px; line-height: 1.3; color: var(--texte-2); min-height: 23px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .groupe { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--trait); }
 .groupe:first-child { margin-top: 0; padding-top: 0; border: 0; }
 .groupe > .rangee { min-height: 28px; margin-bottom: 4px; }
@@ -218,3 +218,9 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
 .rack { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin: 4px 0 11px; border: 1px solid var(--trait); border-radius: var(--r); overflow: hidden; background: var(--trait); }
 .rack button { height: 33px; background: var(--fond-2); color: var(--texte-2); font-size: 12.5px; font-weight: 600; }
 .rack button[aria-pressed=true] { background: var(--texte); color: var(--nuit); }
+
+.statut .mini { flex: none; color: var(--texte); }
+.mini[aria-pressed=true] { background: var(--soleil); color: var(--nuit); }
+.rack button[data-touche=true]::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 5px; border-radius: 50%; background: var(--soleil); vertical-align: 2px; }
+.rack button[data-touche=true][aria-pressed=true]::after { background: var(--rec); }
+.rack button:nth-child(3n+2):last-child { grid-column: span 2; }

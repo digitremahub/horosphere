@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { FINITION } from '../src/lib/presets.ts';
 import { equilibre, lufs, marge, masteriser } from '../src/audio/mastering.ts';
 
 const sr = 44100;
@@ -45,4 +46,11 @@ test('3 min restent rapides', () => {
   const ms = performance.now() - t;
   console.log(`master 3 min : ${Math.round(ms)} ms`);
   assert.ok(ms < 20000);
+});
+test('les retouches du master s’entendent, sans saturer', () => {
+  const x = mix(6), y = x.map((v, i) => v + 0.05 * Math.sin((2 * Math.PI * 1700 * i) / sr));
+  const cote = (r: { g: Float32Array; d: Float32Array }) => Math.sqrt(r.g.reduce((s, v, i) => s + (v - r.d[i]) ** 2, 0) / r.g.reduce((s, v, i) => s + (v + r.d[i]) ** 2, 0));
+  const a = masteriser(x, y, sr, -14), mono = masteriser(x, y, sr, -14, { ...FINITION, largeur: 0 }), large = masteriser(x, y, sr, -14, { ...FINITION, largeur: 2 });
+  assert.ok(cote(mono) < 1e-3 && cote(large) > cote(a) * 1.5, `${cote(mono)} ${cote(a)} ${cote(large)}`);
+  for (const v of large.g) assert.ok(Math.abs(v) <= 0.9);
 });

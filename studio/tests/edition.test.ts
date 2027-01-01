@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, fusionner, pisteLibre, rogner } from '../src/lib/edition.ts';
+import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, fusionner, niveauClip, pisteLibre, rogner } from '../src/lib/edition.ts';
 import type { Project, Track } from '../src/lib/project.ts';
 
 const piste = () => [{ id: 't', clips: [{ id: 'a', audioId: 's', debut: 2, de: 1, duree: 6 }] }] as unknown as Track[];
@@ -44,4 +44,10 @@ test('deux onglets : aucune piste ni aucun morceau ne se perd', () => {
   const f = fusionner(nous, autre);
   assert.deepEqual(f.pistes.map((x) => [x.id, ...x.clips.map((c) => c.id)].join()), ['a,1,3', 'b,2', 'c,4']);
   assert.ok(f.nom === 'N' && f.modifie > 9);
+});
+test('fondus et volume d’un morceau', () => {
+  const c = { id: 'a', audioId: 'x', debut: 0, de: 0, duree: 4, gain: 0.5, fi: 1, fo: 2 };
+  assert.deepEqual([0, 0.5, 1.5, 3, 4].map((t) => niveauClip(c, t)), [0, 0.25, 0.5, 0.25, 0]);
+  assert.equal(niveauClip({ ...c, duree: 1.5 }, 0.5), 0.5); // plus longs que le morceau : réduits ensemble
+  assert.equal(niveauClip({ id: 'a', audioId: 'x', debut: 0, de: 0, duree: 4 }, 0), 1);
 });
