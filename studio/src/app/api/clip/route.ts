@@ -2,7 +2,7 @@ import { PLANS } from '@/lib/plans';
 import { clipsUtilises, configure, db, erreur, utilisateur, type User } from '@/lib/server';
 
 const CADRE =
-  'Cinematic music video background loop, vertical-safe composition with the subject centered, slow continuous camera move, no text, no logos, no recognizable face: any person is seen from behind, in silhouette or masked. Scene: ';
+  'Cinematic music video background loop, vertical composition with the subject centered, slow continuous camera move, no text, no logos, no recognizable face: any person is seen from behind, in silhouette or masked. Scene: ';
 
 export async function POST(req: Request) {
   if (!configure.comptes || !configure.video) return erreur("La vidéo IA n'est pas encore activée.", 503);
@@ -32,11 +32,11 @@ export async function POST(req: Request) {
 
   try {
     const base = process.env.FAL_QUEUE_URL || 'https://queue.fal.run';
-    const r = await fetch(`${base}/${process.env.FAL_MODEL || 'fal-ai/ltx-2/text-to-video/fast'}`, {
+    const r = await fetch(`${base}/${process.env.FAL_MODEL || 'fal-ai/ltx-2.3/text-to-video/fast'}`, {
       method: 'POST',
       headers: { authorization: `Key ${process.env.FAL_KEY}`, 'content-type': 'application/json' },
       // Le coût par clip (lib/plans.ts) dépend de ces deux valeurs.
-      body: JSON.stringify({ prompt: CADRE + prompt, duration: 6, resolution: '1080p' }),
+      body: JSON.stringify({ prompt: CADRE + prompt, duration: 6, resolution: '1080p', aspect_ratio: '9:16', generate_audio: false }),
       signal: AbortSignal.timeout(20_000),
     });
     if (!r.ok) throw new Error(`fal ${r.status} ${(await r.text()).slice(0, 300)}`);

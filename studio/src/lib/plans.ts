@@ -32,16 +32,16 @@ export const PLANS: Record<PlanSlug, Plan> = {
   pro: {
     slug: 'pro', nom: 'Pro', prixCentimes: 999,
     projets: Infinity, pistes: 32, tousPresets: true, wav: true,
-    clipsIA: 15, dureeClipMax: 180, filigrane: false, pubs: false,
+    clipsIA: 12, dureeClipMax: 180, filigrane: false, pubs: false,
   },
 };
 
 export const isPaidPlan = (s: unknown): s is 'studio' | 'pro' => s === 'studio' || s === 'pro';
 
 // --- Rentabilité -----------------------------------------------------------
-// Une boucle IA = 6 s en 1080p à 0,04 $/s, soit 0,24 $. On compte 1 $ = 1 €
+// Une boucle IA = 6 s en 1080p à 0,06 $/s (LTX-2.3 Fast), soit 0,36 $. On compte 1 $ = 1 €
 // pour garder une marge de sécurité sur le change et les hausses de tarif.
-export const COUT_CLIP_IA = 0.24;
+export const COUT_CLIP_IA = 0.36;
 export const TVA = 0.2;
 const stripe = (ttc: number) => ttc * 0.015 + 0.25;
 
