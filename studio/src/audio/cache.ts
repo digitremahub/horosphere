@@ -1,6 +1,6 @@
 // Voix déjà nettoyées, gardées sur le téléphone : les refaire à chaque
 // ouverture retardait la lecture. Base à part, sans risque pour les prises.
-const VERSION = 1; // à augmenter quand le nettoyage change
+const VERSION = 2; // à augmenter quand le nettoyage change
 type Ligne = { id: string; cle: string; x: Float32Array };
 
 let db: Promise<IDBDatabase> | undefined;
@@ -25,5 +25,5 @@ export const lireVoix = async (id: string, cle: string): Promise<Float32Array | 
 };
 export const garderVoix = (id: string, cle: string, x: Float32Array) => run('readwrite', (s) => s.put({ id, cle: VERSION + cle, x })).catch(() => {});
 export async function trierVoix(utiles: Set<string>) {
-  for (const id of await run<string[]>('readonly', (s) => s.getAllKeys())) if (!utiles.has(id)) await run('readwrite', (s) => s.delete(id));
+  for (const id of await run<string[]>('readonly', (s) => s.getAllKeys())) if (!utiles.has(id.split('~')[0])) await run('readwrite', (s) => s.delete(id));
 }

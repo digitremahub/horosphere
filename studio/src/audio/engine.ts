@@ -100,7 +100,7 @@ export class Engine {
   private corriges = new Map<string, Promise<AudioBuffer>>();
   private worker?: Worker;
   private repos?: ReturnType<typeof setTimeout>;
-  private attente = new Map<number, { res: (y: Float32Array) => void; rej: (e: Error) => void }>();
+  private attente = new Map<number, { res: (r: { y: Float32Array; provisoire: boolean }) => void; rej: (e: Error) => void }>();
   private seq = 0;
   private lecture = 0;
   analyser?: AnalyserNode;
@@ -180,13 +180,13 @@ export class Engine {
   }
 
   private file: Promise<unknown> = Promise.resolve();
-  private traiter(audioId: string, x: Float32Array, sr: number, o: object): Promise<Float32Array> {
+  private traiter(audioId: string, x: Float32Array, sr: number, o: object): Promise<{ y: Float32Array; provisoire: boolean }> {
     if (!this.worker) {
       this.worker = new Worker(new URL('./voix.worker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = (e) => {
         const a = this.attente.get(e.data.id);
         if (e.data.erreur) a?.rej(new Error('Le traitement de la voix a échoué.'));
-        else a?.res(e.data.y);
+        else a?.res(e.data);
         this.attente.delete(e.data.id);
         // Au repos, le nettoyeur garde une grosse réserve de mémoire : on la rend.
         clearTimeout(this.repos);
@@ -229,8 +229,9 @@ export class Engine {
       r = (this.file = this.file.catch(() => {}).then(async () => {
         const pret = await lireVoix(audioId, cle);
         if (pret) return pret;
-        const y = await this.traiter(audioId, await en48k(await this.brut(audioId)), 48000, o);
-        await garderVoix(audioId, cle, y);
+        const { y, provisoire } = await this.traiter(audioId, await en48k(await this.brut(audioId)), 48000, o);
+        // Modèle pas encore téléchargé : on refera mieux à la prochaine ouverture.
+        if (!provisoire) await garderVoix(audioId, cle, y);
         return y;
       }).then((y) => {
         const b = new AudioBuffer({ length: y.length, numberOfChannels: 1, sampleRate: 48000 });

@@ -3,6 +3,7 @@ import { lireSecours, siLibre, viderSecours } from '@/audio/secours';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
+import { fichierProfond } from '@/audio/profond';
 import { engine, reconstruire } from '@/audio/engine';
 import { lireAudio, prisesPerdues, sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Casque } from '@/audio/micro';
@@ -142,6 +143,12 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   }, [signature, dire]);
 
   const grand = useSyncExternalStore(ecouterLargeur, () => matchMedia(ORDINATEUR).matches, () => false);
+  // Le modèle de voix (12 Mo) arrive pendant qu'on choisit son instru, pas après la prise.
+  useEffect(() => {
+    if ((navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const t = setTimeout(() => { fichierProfond(120000).catch(() => {}); }, 2500);
+    return () => clearTimeout(t);
+  }, []);
   // Clavier d'ordinateur : les raccourcis habituels d'un logiciel de son.
   const [aide, setAide] = useState(false);
   const copie = useRef<{ clip: Clip; piste: string; type: Track['type'] } | null>(null);

@@ -45,8 +45,9 @@ export function presence({ y, vad }: Voix): Float32Array {
   return g;
 }
 
-/** `voix` exige du 48 kHz. Sans lui, le bruit est estimé sur les passages calmes. */
-export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): Float32Array {
+/** `voix` exige du 48 kHz. Sans lui, le bruit est estimé sur les passages calmes.
+ *  `debruite` : le réseau de neurones est déjà passé, le filtre spectral ne ferait qu'abîmer la voix. */
+export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix | null, debruite = false): Float32Array {
   const porte = voix && o.bruit > 0 ? presence(voix) : null;
   const N = sr > 30000 ? 1024 : 512, pas = N / 2, M = N / 2 + 1;
   if (x.length < N * 4) return x.slice();
@@ -94,7 +95,7 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
   // 2. Filtre spectral : bruit puis sifflantes.
   const out = new Float32Array(x.length);
   const gain = new Float32Array(M), lisse = new Float32Array(M), avant = new Float32Array(M);
-  const plancher = o.bruit > 0 ? 10 ** (-(6 + 22 * o.bruit) / 20) : 1;
+  const plancher = o.bruit > 0 && !debruite ? 10 ** (-(6 + 22 * o.bruit) / 20) : 1;
   // Pendant les mots, la voix masque déjà le bruit : filtrer moins garde les
   // consonnes et les aigus. Le silence, lui, est vidé à fond.
   const plancherVoix = o.bruit > 0 ? 10 ** (-(4 + 11 * o.bruit) / 20) : 1;
@@ -148,7 +149,8 @@ export function nettoyer(x: Float32Array, sr: number, o: Propre, voix?: Voix): F
   if (o.nettete) { aviver(out, sr, o.nettete, porte); adoucir(out, sr, porte); }
   if (o.niveau) egaliser(out, sr, porte);
   if (porte) {
-    const sol = (1 - o.bruit) ** 4;
+    // Le modèle a déjà baissé le bruit : on ferme moins fort, pour ne pas manger les débuts de mots.
+    const sol = debruite ? 1 - 0.9 * o.bruit : (1 - o.bruit) ** 4;
     for (let i = 0; i < out.length; i++) {
       const p = i / PAS_V, a = Math.min(porte.length - 1, Math.floor(p)), b = Math.min(porte.length - 1, a + 1);
       out[i] *= sol + (1 - sol) * (porte[a] + (porte[b] - porte[a]) * (p - a));
