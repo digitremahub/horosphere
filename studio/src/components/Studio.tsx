@@ -28,6 +28,9 @@ function Bascule({ nom, on, onChange }: { nom: string; on: boolean; onChange: (v
 }
 const Cadenas = () => <svg viewBox="0 0 12 12" aria-label="Forfait Studio"><path d="M2.5 5.5h7v5h-7zM4 5.5V3.8a2 2 0 0 1 4 0v1.7" /></svg>;
 const pct = (v: number) => `${Math.round(v * 100)} %`;
+type Etape = 'instru' | 'voix' | 'finir';
+const ETAPES: [Etape, string][] = [['instru', 'Instru'], ['voix', 'Voix'], ['finir', 'Finir']];
+const CASQUES = [['filaire', 'Filaire'], ['bluetooth', 'Bluetooth'], ['aucun', 'Sans casque']] as const;
 type Son = Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;
 /** Tout ce qui fait le son d'une voix, toujours dans le même ordre pour être comparable. */
 const sonDe = (t?: Son): Son => ({
@@ -92,6 +95,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [clipId, setClipId] = useState<string | null>(null);
   const [aimant, setAimant] = useState(false);
   const [onglet, setOnglet] = useState<(typeof ONGLETS)[number][0] | 'sortie' | 'piste' | 'clip' | 'fx'>(projet.pistes.length ? 'voix' : 'instru');
+  const [avance, setAvance] = useState(() => localStorage.getItem('cabine.mode') === 'avance');
+  const [etape, setEtape] = useState<Etape>(projet.pistes.length ? 'voix' : 'instru');
   const zoomer = useRef<(f: number) => void>(() => {});
   const duree = finProjet(projet);
   const [tache, setTache] = useState<string | null>(null);
@@ -187,14 +192,22 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setOnglet('voix');
     return fini;
   };
+  /** En mode simple, l'instru choisie se fait entendre aussitôt. */
+  const faireEcouter = async () => {
+    if (avance) return;
+    await new Promise((res) => setTimeout(res, 30));
+    if (await engine.jouer(projetRef.current, 0)) setEtat('joue');
+  };
   const maison = (t: Track) => t.type === 'instru' && BEATS.some((b) => b.nom === (t.source ?? t.nom));
   const poserBeat = (beat: Beat) => essayer(`Préparation de « ${beat.nom} »`, async () => {
     const avant = projetRef.current.pistes.find(maison);
+    if (!avance) { engine.arreter(); setEtat('arret'); }
     const t = await ajouter(await rendreBeat(beat), { nom: avant && avant.nom !== avant.source && avant.source ? avant.nom : nomNeuf(), source: beat.nom, type: 'instru' });
     modifier((p) => ({ ...p, bpm: beat.bpm, tonique: beat.tonique, gamme: beat.gamme }));
     // Essayer une autre instru maison remplace la précédente.
     editer([t, ...projetRef.current.pistes.filter((x) => !maison(x))]);
     if (!projetRef.current.pistes.some((x) => x.type === 'voix')) setOnglet('voix');
+    await faireEcouter();
   });
   const importer = (f: File | undefined, type: 'instru' | 'voix') => f && essayer('Import du fichier', async () => {
     const ctx = await engine.contexte();
@@ -208,6 +221,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setChoisie(t.id);
     setClipId(t.clips[0].id);
     setOnglet('voix');
+    if (!avance) { engine.arreter(); setEtat('arret'); return faireEcouter(); }
     dire('Instru ajoutée. Règle son tempo et sa tonalité pour que l’AutoPitch tombe juste.');
   });
 
@@ -220,15 +234,18 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     catch (e) { setEtat('arret'); dire(message(e)); }
   };
   const depart = useRef(0);
-  const enregistrer = async () => {
+  const aRefaire = useRef<{ piste: string; clip: string } | null>(null);
+  const enregistrer = async (o: { de?: number; refait?: { piste: string; clip: string } } = {}) => {
     if (rec) return stop();
     engine.arreter();
-    depart.current = engine.position >= duree && duree > 0 ? 0 : engine.position;
+    depart.current = o.de ?? (engine.position >= duree && duree > 0 ? 0 : engine.position);
+    engine.placer(depart.current);
+    aRefaire.current = o.refait ?? null;
     setEtat('prepare');
     setEcoute(null);
-    setCible(pisteLibre(projet.pistes, choisie)?.id ?? null);
+    setCible(o.refait?.piste ?? pisteLibre(projet.pistes, choisie)?.id ?? null);
     try {
-      await engine.enregistrer(projet, depart.current, casque, casque === 'bluetooth' && retard ? retard : undefined);
+      await engine.enregistrer(o.refait ? { ...projet, pistes: effacer(projet.pistes, o.refait.clip) } : projet, depart.current, casque, casque === 'bluetooth' && retard ? retard : undefined);
       setEtat('rec');
     } catch (e) { engine.arreter(); setEtat('arret'); dire(message(e)); }
   };
@@ -250,7 +267,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     }
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
-    const fini = poserVoix(t, projetRef.current.pistes.find((x) => x.id === cible && !x.clips.length));
+    const r = aRefaire.current, ancienne = r && projetRef.current.pistes.find((x) => x.id === r.piste && x.clips.some((c) => c.id === r.clip));
+    const fini = ancienne ? poserVoix({ ...t, nom: '', clips: ancienne.clips.map((c) => (c.id === r.clip ? t.clips[0] : c)) }, ancienne) : poserVoix(t, projetRef.current.pistes.find((x) => x.id === cible && !x.clips.length));
+    setClipId(avance ? fini.clips[0].id : null);
     await regler(fini.id);
     // On réécoute tout de suite le résultat, depuis le début de la prise.
     setEcoute(null);
@@ -331,7 +350,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const cible = clip && dedans(clip) ? clip : piste?.clips.find(dedans);
     const id = uid();
     const r = cible && couper(projet.pistes, cible.id, pos, id);
-    if (!r) return dire(piste ? `Place le trait rouge sur la partie de « ${piste.nom} » à couper.` : 'Touche d’abord la piste à couper.');
+    if (!r) return dire(piste ? `Place le trait blanc sur la partie de « ${piste.nom} » à couper.` : 'Touche d’abord la piste à couper.');
     editer(r);
     setClipId(id);
   };
@@ -409,6 +428,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   };
 
   const occupe = tache !== null;
+  const mettreCasque = (k: Casque) => { setCasque(k); localStorage.setItem('cabine.casque', k); };
+  const changerMode = (v: boolean) => { localStorage.setItem('cabine.mode', v ? 'avance' : 'simple'); setAvance(v); setClipId(null); if (v) setOnglet(projet.pistes.length ? 'voix' : 'instru'); else setEtape(projet.pistes.length ? 'voix' : 'instru'); };
+  const allerA = (e: Etape) => { engine.arreter(); engine.placer(0); setEtat('arret'); setClipId(null); setEtape(e); };
   const vide = !duree && !rec;
 
   const propre = { ...PROPRE, ...son.propre };
@@ -420,13 +442,139 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     : casque === 'bluetooth' ? (retard ? 'Bluetooth : chante dans le micro du téléphone.' : 'Bluetooth : règle d’abord le retard, onglet Voix.')
     : 'Casque Bluetooth ? Indique-le dans l’onglet Voix.';
 
+  const touches = (
+    <>
+          <button className="rond" aria-label="Revenir au début" disabled={rec} onClick={() => { engine.arreter(); engine.placer(0); setEtat('arret'); }}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h3v14H3zM17 3v14L7 10z" /></svg></button>
+          <button className="rond rec" data-on={rec} aria-label={rec ? 'Terminer la prise' : 'Enregistrer'} disabled={occupe || etat === 'prepare'} onClick={() => enregistrer()}><i /></button>
+          <button className="rond lire" aria-label={etat === 'joue' ? 'Arrêter' : 'Lire'} disabled={rec || occupe} onClick={lire}><svg viewBox="0 0 20 20" aria-hidden>{etat === 'joue' ? <path d="M4 4h12v12H4z" /> : <path d="M5 2v16l13-8z" />}</svg></button>
+    </>
+  );
+  const timeline = (
+      <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
+        onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
+        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
+  );
+  const montage = (
+    <>
+        <button disabled={rec || !histo().avant.length} onClick={() => voyager('avant')}><svg viewBox="0 0 20 20" aria-hidden><path d="M8 4 3 9l5 5M3 9h9a5 5 0 0 1 0 8H9" /></svg>Annuler</button>
+        <button disabled={rec || !histo().apres.length} onClick={() => voyager('apres')}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4 5 5-5 5M17 9H8a5 5 0 0 0 0 8h3" /></svg>Rétablir</button>
+        <button disabled={rec || !piste} onClick={couperIci}><svg viewBox="0 0 20 20" aria-hidden><circle cx="5" cy="5" r="2.5" /><circle cx="5" cy="15" r="2.5" /><path d="m7 6.5 10 8M7 13.5l10-8" /></svg>Couper</button>
+        <button disabled={rec || (!clip && !pisteNue)} onClick={effacerClip}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 5h14M8 5V3h4v2M5 5l1 12h8l1-12" /></svg>Effacer</button>
+    </>
+  );
+  const prises = projet.pistes.filter((t) => t.type === 'voix' && t.clips.length), instru = projet.pistes.find((t) => t.type === 'instru');
+  const derniere = voix?.clips.length ? voix : prises.at(-1), finVoix = prises.length ? Math.max(...prises.flatMap((t) => t.clips.map((c) => c.debut + c.duree))) : 0;
+  const ouverts = PRESETS.filter((p) => !verrouille(p.slug)), fermes = PRESETS.length - ouverts.length;
+  const paroles = (
+    <details className="pli">
+      <summary>Mes paroles<span>{projet.paroles.trim() ? 'Écrites' : 'Facultatif'}</span></summary>
+      <textarea aria-label="Paroles" rows={6} placeholder="Une phrase par ligne. Elles défilent pendant que tu enregistres." value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />
+    </details>
+  );
+  const ecouteAvec = (
+    <>
+      <div className="pads">
+        {CASQUES.map(([k, n]) => <button key={k} className="pad" aria-pressed={casque === k} onClick={() => mettreCasque(k)}>{n}</button>)}
+      </div>
+      <p className="petit" style={{ marginTop: 6 }}>{casque === 'bluetooth' ? 'Chante dans le micro du téléphone, pas dans celui du casque.' : casque === 'aucun' ? 'Ça marche, mais la voix est plus propre avec un casque.' : 'Le meilleur choix pour une voix propre.'}</p>
+      {casque === 'bluetooth' && !retard && (
+        <div className="conseil">
+          <p>À faire une seule fois : colle un écouteur contre le micro, en bas du téléphone, monte le volume et lance les bips.</p>
+          <button className="bouton plein" disabled={occupe} onClick={reglerRetard}>Régler mon casque</button>
+        </div>
+      )}
+    </>
+  );
+
+  if (!avance) return (
+    <>
+      <ol className="etapes">
+        {ETAPES.map(([k, n], i) => {
+          const fait = k === 'instru' ? !!instru : k === 'voix' ? prises.length > 0 : false;
+          return <li key={k}><button aria-current={etape === k ? 'step' : undefined} disabled={rec || occupe || (k === 'finir' && vide)} onClick={() => allerA(k)}><i data-fait={fait && etape !== k}>{fait && etape !== k ? <svg viewBox="0 0 12 12" aria-label="Fait"><path d="m2.5 6.5 2.5 2.5 4.5-5.5" /></svg> : i + 1}</i>{n}</button></li>;
+        })}
+      </ol>
+      {(rec || (etape === 'voix' && prises.length > 0)) && timeline}
+      {!rec && etape === 'voix' && prises.length > 0 && <div className="outils quatre" role="toolbar" aria-label="Montage">{montage}</div>}
+
+      <div className="panneau simple" key={rec ? 'rec' : etape}>
+        {rec ? (
+          <p className="souffleur">{projet.paroles.trim() || <span className="petit">Chante ou rappe maintenant. Touche le bouton rouge quand tu as fini.</span>}</p>
+        ) : etape === 'instru' ? (
+          <>
+            <h2>Choisis une instru</h2>
+            <p className="petit">Touche pour écouter. Tu peux en changer quand tu veux.</p>
+            <div className="instrus">
+              {BEATS.map((b) => {
+                const on = projet.pistes.some((t) => maison(t) && (t.source ?? t.nom) === b.nom);
+                return <button key={b.slug} disabled={occupe} aria-pressed={on} onClick={() => (on ? lire() : poserBeat(b))}><svg viewBox="0 0 20 20" aria-hidden>{on && etat === 'joue' ? <path d="M4 4h4v12H4zM12 4h4v12h-4z" /> : <path d="M5 2v16l13-8z" />}</svg><span>{b.nom}<small>{b.style}</small></span></button>;
+              })}
+              <label data-on={!!instru && !maison(instru)}><svg viewBox="0 0 20 20" aria-hidden className="trait"><path d="M10 13V3M6 7l4-4 4 4M3 13v4h14v-4" /></svg><span>Mon instru<small>{instru && !maison(instru) ? instru.source ?? instru.nom : 'Un fichier de ton téléphone'}</small></span><input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
+            </div>
+          </>
+        ) : etape === 'voix' && !prises.length ? (
+          <>
+            <h2>Enregistre ta voix</h2>
+            <p className="petit">Touche le bouton rouge. Après un décompte de quatre temps, c’est à toi.</p>
+            <h3 style={{ margin: '16px 0 7px' }}>Tu écoutes avec quoi ?</h3>
+            {ecouteAvec}
+            {paroles}
+          </>
+        ) : etape === 'voix' ? (
+          <>
+            <div className="rangee entre" style={{ marginBottom: 7 }}>
+              <h3>{prises.length > 1 && voix ? `Son de ${voix.nom}` : 'Choisis le son de ta voix'}</h3>
+              {voix && <button className="mini" onClick={() => renommer(voix)}>Renommer</button>}
+            </div>
+            <div className="pads">
+              {ouverts.map((p) => <button key={p.slug} className="pad" disabled={occupe} aria-pressed={son.preset === p.slug && !mien} onClick={() => appliquerPreset(p.slug)}>{p.nom}</button>)}
+            </div>
+            <p className="petit" style={{ marginTop: 6 }}>{getPreset(son.preset).description}.</p>
+            {fermes > 0 && <button className="lien" style={{ marginTop: 2 }} onClick={() => aller('forfaits')}>{fermes} autres sons avec le forfait Studio</button>}
+            <div className="molettes trois">
+              {derniere && <Molette nom={prises.length > 1 ? derniere.nom : 'Ma voix'} v={derniere.volume} min={0} max={1.5} pas={0.01} defaut={1} affiche={pct(derniere.volume)} onChange={(volume) => majPiste(derniere.id, { volume })} />}
+              {instru && <Molette nom="Instru" v={instru.volume} min={0} max={1.5} pas={0.01} defaut={0.8} affiche={pct(instru.volume)} onChange={(volume) => majPiste(instru.id, { volume })} />}
+              <Molette nom="Effets" v={son.effets} min={0} max={1.5} pas={0.05} defaut={1} affiche={pct(son.effets)} onChange={(effets) => regle({ effets })} />
+            </div>
+            <div className="suites">
+              {derniere && <button disabled={occupe} onClick={() => { const c = derniere.clips.at(-1)!; enregistrer({ de: c.debut, refait: { piste: derniere.id, clip: c.id } }); }}>Refaire<small>Remplace cette prise</small></button>}
+              <button disabled={occupe} onClick={() => enregistrer({ de: finVoix })}>Continuer<small>Juste après ta voix</small></button>
+              <button disabled={occupe} onClick={() => enregistrer({ de: 0 })}>Ajouter<small>Une voix par-dessus</small></button>
+            </div>
+            {paroles}
+            <details className="pli"><summary>Mon casque<span>{CASQUES.find(([k]) => k === casque)![1]}</span></summary>{ecouteAvec}</details>
+          </>
+        ) : (
+          <>
+            <h2>Ton son est prêt</h2>
+            <p className="petit">{auto ? 'Le volume et l’équilibre final se règlent tout seuls.' : 'Donne-lui un titre et partage-le.'}</p>
+            <div className="deux-champs" style={{ marginTop: 6 }}>
+              <label className="champ">Titre<input value={projet.nom} maxLength={60} onFocus={(e) => e.target.select()} onChange={(e) => modifier((p) => ({ ...p, nom: e.target.value }))} /></label>
+              <label className="champ">Artiste<input value={projet.artiste} maxLength={60} placeholder="Ton nom" onChange={(e) => modifier((p) => ({ ...p, artiste: e.target.value }))} /></label>
+            </div>
+            <button className="bouton plein grand" disabled={occupe || vide} onClick={() => exporter('mp3')}>Enregistrer et partager</button>
+            <button className="bouton clair plein grand" disabled={occupe || vide} onClick={() => aller('clip')}>Faire un clip sans visage</button>
+            <Pub />
+          </>
+        )}
+        {!rec && <button className="mode" onClick={() => changerMode(true)}>Mode avancé<small>Pistes, effets, montage, master</small></button>}
+      </div>
+
+      <p className="etat-simple" role="status">{tache || rec ? info : ''}</p>
+      <div className="transport bas">
+        <span className="temps" ref={horloge}>0:00.0</span>
+        <div className="touches" data-etape={rec ? 'voix' : etape}>{touches}</div>
+        {rec ? <span /> : etape === 'instru' ? <button className="sortir" disabled={occupe} onClick={() => allerA('voix')}>{instru ? 'Suivant' : 'Sans instru'}</button>
+          : etape === 'voix' ? <button className="sortir" disabled={occupe || !prises.length} onClick={() => allerA('finir')}>Suivant</button> : <span />}
+      </div>
+    </>
+  );
+
   return (
     <>
       {(rec || onglet !== 'mix') && (
         <>
-      <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
-        onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
-        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} />
+      {timeline}
       <button className="ajout" disabled={rec} aria-pressed={onglet === 'piste'} onClick={() => pisteVide()}>
         <svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste
       </button>
@@ -448,14 +596,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           <span className="temps" ref={horloge}>0:00.0</span>
           <button className="tempo" disabled={rec} onClick={() => setOnglet('projet')}>{projet.bpm} BPM, {projet.gamme === 'chromatique' ? 'chromatique' : `${NOTES[projet.tonique]} ${projet.gamme.slice(0, -1)}`}</button>
         </div>
-        <div className="touches">
-          <button className="rond" aria-label="Revenir au début" disabled={rec} onClick={() => { engine.arreter(); engine.placer(0); setEtat('arret'); }}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 3h3v14H3zM17 3v14L7 10z" /></svg></button>
-          <button className="rond rec" data-on={rec} aria-label={rec ? 'Terminer la prise' : 'Enregistrer'} disabled={occupe || etat === 'prepare'} onClick={enregistrer}><i /></button>
-          <button className="rond lire" aria-label={etat === 'joue' ? 'Arrêter' : 'Lire'} disabled={rec || occupe} onClick={lire}><svg viewBox="0 0 20 20" aria-hidden>{etat === 'joue' ? <path d="M4 4h12v12H4z" /> : <path d="M5 2v16l13-8z" />}</svg></button>
-        </div>
+        <div className="touches">{touches}</div>
         <button className="sortir" disabled={vide || rec} onClick={() => setOnglet('sortie')}>Exporter</button>
       </div>
-      <div className="statut"><p role="status">{info}</p>{clip && !rec && <button className="mini" aria-pressed={onglet === 'clip'} onClick={() => setOnglet('clip')}>Régler ce morceau</button>}</div>
+      <div className="statut"><p role="status">{info}</p>{clip && !rec && <button className="mini" aria-pressed={onglet === 'clip'} onClick={() => setOnglet('clip')}>Régler ce morceau</button>}{!rec && !clip && <button className="mini" onClick={() => changerMode(false)}>Mode simple</button>}</div>
 
       {rec ? (
         <div className="panneau"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans l’onglet Paroles : elles s’affichent ici pendant la prise.</span>}</p></div>
@@ -470,7 +614,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                 <h3 style={{ marginBottom: 7 }}>{pisteNue ? `« ${piste.nom} » est prête` : 'Nouvelle piste'}</h3>
                 {pisteNue && <label className="champ" style={{ margin: '0 0 10px' }}>Nom de la piste<input key={piste.id} defaultValue={piste.nom} maxLength={40} enterKeyHint="done" onFocus={(e) => e.target.select()} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} onChange={(e) => { const nom = e.target.value.trim(); if (nom) majPiste(piste.id, { nom }); }} /></label>}
                 <div className="pads deux">
-                  <button className="pad" disabled={occupe || etat === 'prepare'} onClick={enregistrer}>Enregistrer dessus</button>
+                  <button className="pad" disabled={occupe || etat === 'prepare'} onClick={() => enregistrer()}>Enregistrer dessus</button>
                   <button className="pad" onClick={() => setOnglet('instru')}>Choisir une instru</button>
                   <label className="pad">Importer une voix<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'voix'); e.target.value = ''; }} /></label>
                   <label className="pad">Importer un son<input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
@@ -493,7 +637,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                 <section className="groupe">
                   <div className="rangee entre"><h3>Casque et micro</h3></div>
                   <div className="pads">
-                    {([['filaire', 'Filaire'], ['bluetooth', 'Bluetooth'], ['aucun', 'Sans casque']] as const).map(([k, n]) => <button key={k} className="pad" aria-pressed={casque === k} onClick={() => { setCasque(k); localStorage.setItem('cabine.casque', k); }}>{n}</button>)}
+                    {CASQUES.map(([k, n]) => <button key={k} className="pad" aria-pressed={casque === k} onClick={() => mettreCasque(k)}>{n}</button>)}
                   </div>
                   <p className="petit" style={{ marginTop: 6 }}>{casque === 'bluetooth' ? 'Chante dans le micro du téléphone, à une main de distance. Le casque sert seulement à écouter : son micro est en qualité appel.' : casque === 'aucun' ? 'L’instru du haut-parleur est retirée du micro. La voix est moins riche qu’avec un casque.' : 'La meilleure qualité, sans retard.'}</p>
                   {casque === 'bluetooth' && (

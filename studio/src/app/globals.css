@@ -242,3 +242,61 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
 .point .molettes { grid-template-columns: repeat(2, 72px); }
 button.molette strong { font-weight: 650; color: var(--c, var(--soleil)); }
 button.molette .cadran { touch-action: auto; cursor: pointer; }
+
+.nav button { height: 50px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 11.5px; }
+.nav svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+
+/* Mode simple : trois étapes */
+.etapes { flex: none; list-style: none; padding: 4px 12px 10px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.etapes button { width: 100%; height: 42px; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: var(--r); font-weight: 650; color: var(--texte-2); background: var(--fond-2); }
+.etapes button[aria-current] { background: var(--soleil); color: var(--nuit); }
+.etapes button:disabled:not([aria-current]) { opacity: .5; }
+.etapes i { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 750; background: var(--fond-3); color: var(--texte); }
+.etapes [aria-current] i { background: var(--nuit); color: var(--soleil); }
+.etapes i[data-fait=true] { background: var(--soleil); color: var(--nuit); }
+.etapes i svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; }
+.outils.quatre { grid-template-columns: repeat(4, 1fr); }
+.panneau.simple { padding: 16px 14px 18px; }
+.simple .pad { min-height: 44px; }
+.instrus { margin-top: 14px; display: grid; gap: 7px; }
+.instrus > * { min-height: 56px; padding: 0 14px; display: flex; align-items: center; gap: 14px; text-align: left; border-radius: var(--r); background: var(--fond-3); cursor: pointer; }
+.instrus span { font-size: 15.5px; font-weight: 680; line-height: 1.25; min-width: 0; }
+.instrus small { display: block; font-size: 12.5px; font-weight: 450; color: var(--texte-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.instrus svg { flex: none; width: 18px; height: 18px; fill: currentColor; }
+.instrus svg.trait { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.instrus label { background: transparent; box-shadow: inset 0 0 0 1px var(--trait); }
+.instrus [aria-pressed=true], .instrus [data-on=true] { background: var(--soleil); color: var(--nuit); }
+.instrus [aria-pressed=true] small, .instrus [data-on=true] small { color: var(--nuit); }
+.molettes.trois { grid-template-columns: repeat(3, 1fr); margin: 14px 0; }
+.suites { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.suites button { min-height: 52px; padding: 6px 4px; border-radius: var(--r); background: var(--fond-3); font-weight: 680; font-size: 13.5px; line-height: 1.25; }
+.suites small { display: block; font-weight: 450; font-size: 11px; font-stretch: 90%; color: var(--texte-2); }
+.pli { margin-top: 14px; border-top: 1px solid var(--trait); }
+.pli + .pli { margin-top: 0; }
+.pli summary { min-height: 46px; display: flex; align-items: center; justify-content: space-between; font-weight: 650; cursor: pointer; list-style: none; }
+.pli summary::-webkit-details-marker { display: none; }
+.pli summary span { font-weight: 450; font-size: 12.5px; color: var(--texte-2); }
+.pli summary span::after { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 3px 3px 9px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.pli[open] summary span::after { transform: rotate(-135deg); margin-bottom: -1px; }
+.pli textarea { width: 100%; margin-bottom: 12px; padding: 10px; border: 1px solid var(--trait); border-radius: var(--r); background: var(--fond); font-size: 16px; line-height: 1.5; resize: vertical; }
+.conseil { margin-top: 10px; padding: 12px; border-radius: var(--r); background: var(--fond); font-size: 13px; }
+.conseil .bouton { margin-top: 10px; }
+.bouton.grand { min-height: 50px; margin-top: 12px; font-size: 15px; }
+.bouton.grand + .grand { margin-top: 8px; }
+.mode { width: 100%; margin-top: 18px; padding: 10px; font-weight: 600; font-size: 12.5px; color: var(--texte-2); }
+.mode small { display: block; font-weight: 400; font-size: 11.5px; }
+.etat-simple { flex: none; text-align: center; font-size: 12.5px; color: var(--soleil); background: var(--fond-2); }
+.etat-simple:not(:empty) { padding: 4px 12px 6px; }
+.transport.bas { border-top: 1px solid var(--trait); padding: 10px 14px; }
+.transport.bas .rond { width: 44px; height: 44px; }
+.transport.bas .rond.rec { width: 60px; height: 60px; }
+.transport.bas .touches:not([data-etape=voix]) .rec { display: none; }
+.transport.bas .touches:not([data-etape=voix]) { min-height: 60px; }
+.transport.bas .sortir { height: 42px; padding: 0 16px; font-size: 14px; }
+.transport.bas .touches:not([data-etape=voix]) .rond:first-child { display: none; }
+@media (max-width: 359px) {
+  .transport.bas { padding: 10px 12px; }
+  .transport.bas .rond:first-child { display: none; }
+  .transport.bas .temps { font-size: 18px; }
+  .transport.bas .sortir { padding: 0 12px; }
+}

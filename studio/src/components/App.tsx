@@ -12,7 +12,12 @@ import Forfaits from './Forfaits';
 import Partage from './Partage';
 import Studio from './Studio';
 
-const VUES: [Vue, string][] = [['studio', 'Studio'], ['clip', 'Clip'], ['partage', 'Partager'], ['forfaits', 'Forfaits']];
+const VUES: [Vue, string, string][] = [
+  ['studio', 'Studio', 'M10 2a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM4 9v1a6 6 0 0 0 12 0V9M10 16v3'],
+  ['clip', 'Clip', 'M2 5h11v10H2zM13 9l5-3v8l-5-3'],
+  ['partage', 'Partager', 'M10 13V2M6 6l4-4 4 4M4 10v8h12v-8'],
+  ['forfaits', 'Forfaits', 'm10 2 2.4 5.2 5.6.6-4.200 3.800 1.200 5.600L10 14.400 5 17.200l1.200-5.600L2 7.800l5.600-.6z'],
+];
 
 export default function App() {
   const [vue, setVue] = useState<Vue>('studio');
@@ -146,7 +151,7 @@ export default function App() {
         </div>
       )}
       <nav className="nav" aria-label="Principale">
-        {VUES.map(([v, n]) => <button key={v} aria-current={vue === v ? 'page' : undefined} onClick={() => aller(v)}>{n}</button>)}
+        {VUES.map(([v, n, d]) => <button key={v} aria-current={vue === v ? 'page' : undefined} onClick={() => aller(v)}><svg viewBox="0 0 20 20" aria-hidden><path d={d} /></svg>{n}</button>)}
       </nav>
     </div>
   );
