@@ -71,3 +71,23 @@ export async function prixStripe(s: Stripe, plan: 'studio' | 'pro') {
   }
   return { product: id, currency: 'eur', unit_amount: PLANS[plan].prixCentimes, recurring: { interval: 'month' as const }, tax_behavior: 'inclusive' as const };
 }
+
+// --- Accès propriétaire ----------------------------------------------------
+const COOKIE_PROPRIO = 'cabine_proprietaire';
+const cleProprio = () => { const c = process.env.PROPRIETAIRE_CLE ?? ''; return c.length >= 32 ? c : null; };
+const empreinte = (cle: string) => createHmac('sha256', cle).update('cabine:proprietaire').digest('base64url');
+
+export function cleProprietaireValide(essai: string) {
+  const c = cleProprio();
+  return c !== null && egal(empreinte(essai), empreinte(c));
+}
+export async function ouvrirAccesProprietaire() {
+  (await cookies()).set(COOKIE_PROPRIO, empreinte(cleProprio()!), {
+    httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 365,
+  });
+}
+/** Débloque les fonctions du téléphone. La vidéo IA, elle, exige un vrai compte. */
+export async function estProprietaire() {
+  const c = cleProprio();
+  return c !== null && egal((await cookies()).get(COOKIE_PROPRIO)?.value ?? '', empreinte(c));
+}

@@ -87,7 +87,7 @@ export default function App() {
             <option value="+">+ Nouveau projet</option>
           </select>
         )}
-        <button className="compte" onClick={() => aller('forfaits')}>{moi.email ? plan.nom : 'Connexion'}</button>
+        <button className="compte" onClick={() => aller('forfaits')}>{moi.email || plan.prixCentimes ? plan.nom : 'Connexion'}</button>
       </header>
       {valeur && (
         <AppCtx.Provider value={valeur}>
