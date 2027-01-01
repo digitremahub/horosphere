@@ -16,7 +16,7 @@ function impulsion(ctx: BaseAudioContext, duree: number): AudioBuffer {
     const d = b.getChannelData(c);
     let lp = 0;
     for (let i = 0; i < n; i++) {
-      g = (g * 1103515245 + 12345) & 0x7fffffff;
+      g = (Math.imul(g, 1103515245) + 12345) & 0x7fffffff;
       const t = i / n;
       const k = 0.75 - 0.6 * t; // l'aigu s'éteint avant le grave
       lp += k * ((g / 0x3fffffff - 1) - lp);
@@ -50,6 +50,15 @@ export function chaineVoix(ctx: BaseAudioContext, p: VoicePreset, bpm: number, e
   const nodes: AudioNode[] = [filtre(ctx, 'highpass', p.coupeBas)];
   if (p.coupeHaut) nodes.push(filtre(ctx, 'lowpass', p.coupeHaut));
   for (const [f, g, q] of p.eq) nodes.push(filtre(ctx, 'peaking', f, g, q));
+  // Deux étages : le premier rattrape les pointes, le second tient la voix
+  // devant l'instru. Un seul compresseur poussé fort s'entendrait pomper.
+  const crete = ctx.createDynamicsCompressor();
+  crete.threshold.value = p.comp.seuil + 6;
+  crete.ratio.value = 4;
+  crete.attack.value = 0.002;
+  crete.release.value = 0.06;
+  crete.knee.value = 6;
+  nodes.push(crete);
   const comp = ctx.createDynamicsCompressor();
   comp.threshold.value = p.comp.seuil;
   comp.ratio.value = p.comp.ratio;

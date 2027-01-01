@@ -39,6 +39,15 @@ export type VoicePreset = {
 
 export const PRESETS: VoicePreset[] = [
   {
+    slug: 'studio', genre: 'rap', nom: 'Studio', gratuit: true,
+    description: 'Voix naturelle, pleine et devant. Le bon départ',
+    pitch: { actif: false, force: 0.6, vitesse: 60 },
+    coupeBas: 80, eq: [[280, -2.5, 0.9], [3600, 2, 0.8]], air: 3,
+    comp: { seuil: -26, ratio: 3, attaque: 0.012, relache: 0.18 },
+    saturation: 0.06, largeur: 0, delay: { temps: 1, retour: 0.2, niveau: 0.05 },
+    reverb: { duree: 0.9, niveau: 0.05 }, gain: 1,
+  },
+  {
     slug: 'trap', genre: 'rap', nom: 'Trap', gratuit: true,
     description: 'Voix devant, autotune net, delay à la noire',
     pitch: { actif: true, force: 1, vitesse: 15 },
@@ -53,7 +62,7 @@ export const PRESETS: VoicePreset[] = [
     pitch: { actif: false, force: 0.5, vitesse: 80 },
     coupeBas: 90, eq: [[180, 1.5, 0.8], [450, -2.5, 1], [2400, 2.5, 0.8]], air: 1,
     comp: { seuil: -22, ratio: 4, attaque: 0.01, relache: 0.18 },
-    saturation: 0.35, largeur: 0, reverb: { duree: 0.5, niveau: 0.06 }, gain: 1,
+    saturation: 0.2, largeur: 0, reverb: { duree: 0.5, niveau: 0.06 }, gain: 1,
   },
   {
     slug: 'drill', genre: 'rap', nom: 'Drill', gratuit: true,
@@ -61,12 +70,12 @@ export const PRESETS: VoicePreset[] = [
     pitch: { actif: false, force: 0.7, vitesse: 40 },
     coupeBas: 120, eq: [[260, -3, 1], [1800, 2, 1.2], [4200, 4, 1]], air: 2,
     comp: { seuil: -30, ratio: 8, attaque: 0.002, relache: 0.08 },
-    saturation: 0.3, largeur: 0.08, delay: { temps: 0.75, retour: 0.18, niveau: 0.1 },
+    saturation: 0.18, largeur: 0.08, delay: { temps: 0.75, retour: 0.18, niveau: 0.1 },
     reverb: { duree: 0.9, niveau: 0.07 }, gain: 1,
   },
   {
-    slug: 'clair', genre: 'rap', nom: 'Voix claire', gratuit: true,
-    description: 'Nettoyage léger, pour interlude ou parlé',
+    slug: 'clair', genre: 'rap', nom: 'Brute', gratuit: true,
+    description: 'Presque rien d’ajouté, pour interlude ou parlé',
     pitch: { actif: false, force: 0.5, vitesse: 80 },
     coupeBas: 85, eq: [[320, -2, 1], [3000, 1.5, 0.8]], air: 2,
     comp: { seuil: -20, ratio: 3, attaque: 0.012, relache: 0.2 },

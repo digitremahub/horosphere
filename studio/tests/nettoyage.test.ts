@@ -6,7 +6,7 @@ import { PROPRE, nettoyer } from '../src/audio/nettoyage.ts';
 
 const SR = 48000;
 let g = 42;
-const alea = () => { g = (g * 1103515245 + 12345) & 0x7fffffff; return g / 0x3fffffff - 1; };
+const alea = () => { g = (Math.imul(g, 1103515245) + 12345) & 0x7fffffff; return g / 0x3fffffff - 1; };
 const db = (x: Float32Array, a: number, b: number) => {
   let s = 0; const i0 = Math.round(a * SR), i1 = Math.round(b * SR);
   for (let i = i0; i < i1; i++) s += x[i] * x[i];

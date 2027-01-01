@@ -20,7 +20,7 @@ export function wav(b: AudioBuffer): Blob {
 
 export async function mp3(b: AudioBuffer, progres?: (p: number) => void): Promise<Blob> {
   const g = pcm16(b.getChannelData(0)), d = pcm16(b.getChannelData(1));
-  const enc = new Mp3Encoder(2, b.sampleRate, 192);
+  const enc = new Mp3Encoder(2, b.sampleRate, 256);
   const out: BlobPart[] = [];
   const bloc = 1152;
   for (let i = 0, k = 0; i < g.length; i += bloc, k++) {

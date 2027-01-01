@@ -36,8 +36,8 @@ const CURSEURS = [['grave', 'Graves'], ['medium', 'Médiums'], ['aigu', 'Aigus']
 type Son = Pick<Track, 'preset' | 'reglages' | 'effets' | 'autopitch' | 'propre'>;
 /** Tout ce qui fait le son d'une voix, toujours dans le même ordre pour être comparable. */
 const sonDe = (t?: Son): Son => ({
-  preset: t?.preset ?? 'trap', reglages: t?.reglages, effets: t?.effets ?? 1,
-  autopitch: t?.autopitch ?? { ...getPreset('trap').pitch }, propre: t?.propre ?? PROPRE,
+  preset: t?.preset ?? 'studio', reglages: t?.reglages, effets: t?.effets ?? 1,
+  autopitch: t?.autopitch ?? { ...getPreset('studio').pitch }, propre: t?.propre ?? PROPRE,
 });
 const ONGLETS = [['instru', 'Instru'], ['voix', 'Voix'], ['mix', 'Mix'], ['paroles', 'Paroles'], ['projet', 'Projet']] as const;
 
@@ -130,7 +130,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const ajouter = async (b: AudioBuffer, t: Partial<Track> & Pick<Track, 'nom' | 'type'>, debut = 0) => {
     const audioId = uid();
     await sauverAudio({ id: audioId, sampleRate: b.sampleRate, canaux: Array.from({ length: Math.min(2, b.numberOfChannels) }, (_, i) => b.getChannelData(i).slice()) });
-    const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'trap', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
+    const n: Track = { id: uid(), clips: [{ id: uid(), audioId, debut, de: 0, duree: b.duration }], volume: 0.8, pan: 0, muet: false, solo: false, preset: 'studio', effets: 1, autopitch: { actif: false, force: 1, vitesse: 15 }, ...t };
     return n;
   };
   const maison = (t: Track) => t.type === 'instru' && BEATS.some((b) => b.nom === t.nom);
@@ -178,6 +178,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     b.copyToChannel(prise.canaux[0] as Float32Array<ArrayBuffer>, 0);
     const pic = prise.canaux[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
     if (pic > 0.985) dire('Ta voix sature le micro. Recule un peu et refais la prise, le nettoyage ne peut pas le réparer.');
+    else if (prise.etroit) dire('Ton micro enregistre en qualité appel, le son est étouffé. Coupe le Bluetooth ou débranche les écouteurs à micro, puis refais la prise.');
     else if (pic < 0.03) dire('La prise est très faible. Rapproche-toi du micro, à une main de distance.');
     const t = await ajouter(b, { nom: `Voix ${projet.pistes.filter((x) => x.type === 'voix').length + 1}`, type: 'voix', volume: 1, ...prochaine }, depart.current);
     editer([...projetRef.current.pistes, t]);

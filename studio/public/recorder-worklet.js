@@ -3,7 +3,10 @@
 class Recorder extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.buf = new Float32Array(4096);
+    // Deux micros restent séparés : les additionner crée un filtre en peigne
+    // qui étouffe la voix. Le choix se fait à la fin de la prise.
+    this.buf = [new Float32Array(4096), new Float32Array(4096)];
+    this.stereo = false;
     this.n = 0;
     this.start = 0;
     this.on = true;
@@ -15,8 +18,9 @@ class Recorder extends AudioWorkletProcessor {
   }
   flush() {
     if (!this.n) return;
-    const data = this.buf.slice(0, this.n);
-    this.port.postMessage({ data, start: this.start }, [data.buffer]);
+    const data = this.buf.slice(0, this.stereo ? 2 : 1).map((b) => b.slice(0, this.n));
+    this.port.postMessage({ data, start: this.start }, data.map((d) => d.buffer));
+    this.stereo = false;
     this.n = 0;
   }
   process(inputs) {
@@ -24,15 +28,13 @@ class Recorder extends AudioWorkletProcessor {
     const input = inputs[0];
     const len = 128;
     if (!this.n) this.start = currentFrame;
-    if (input.length) {
-      for (let i = 0; i < len; i++) {
-        let s = 0;
-        for (const ch of input) s += ch[i];
-        this.buf[this.n + i] = s / input.length;
-      }
-    } else this.buf.fill(0, this.n, this.n + len);
+    if (input.length > 1) this.stereo = true;
+    for (let c = 0; c < 2; c++) {
+      if (input[c]) this.buf[c].set(input[c], this.n);
+      else this.buf[c].fill(0, this.n, this.n + len);
+    }
     this.n += len;
-    if (this.n >= this.buf.length) this.flush();
+    if (this.n >= this.buf[0].length) this.flush();
     return true;
   }
 }

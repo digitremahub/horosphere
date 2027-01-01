@@ -3,6 +3,7 @@ import { finProjet } from '../lib/edition.ts';
 import type { Project, Track } from '../lib/project.ts';
 import { chaineMaster, chaineVoix } from './chain.ts';
 import { PROPRE } from './nettoyage.ts';
+import { bandeEtroite, meilleurCanal } from './prise.ts';
 import { lireAudio, type AudioData } from './store.ts';
 
 const toBuffer = (a: AudioData, canaux = a.canaux) => {
@@ -22,7 +23,9 @@ async function en48k(b: AudioBuffer): Promise<Float32Array> {
   return (await ctx.startRendering()).getChannelData(0);
 }
 
-export type Prise = { canaux: Float32Array[]; sampleRate: number };
+/** `etroit` : le micro n'a rien capté dans les aigus (Bluetooth, mode appel). */
+export type Prise = { canaux: Float32Array[]; sampleRate: number; etroit: boolean };
+type Morceau = { data: Float32Array[]; start: number };
 
 export class Engine {
   private ctx?: AudioContext;
@@ -40,7 +43,7 @@ export class Engine {
   private t0 = 0;
   private p0 = 0;
   joue = false;
-  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: { data: Float32Array; start: number }[]; fin: Promise<void>; depart: number };
+  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number };
 
   /** À appeler depuis un geste utilisateur (exigence iOS). */
   async contexte(): Promise<AudioContext> {
@@ -220,18 +223,21 @@ export class Engine {
   }
 
   async enregistrer(p: Project, de: number, sansCasque = false): Promise<void> {
+    // iOS : sans ça, le micro peut rester en qualité dictée.
+    const session = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+    if (session) session.type = 'play-and-record';
     const ctx = await this.contexte();
     if (!navigator.mediaDevices) throw new Error('Le micro demande une connexion sécurisée (https).');
     // Les traitements « appel téléphonique » écrasent la voix : on les coupe,
     // sauf sans casque, où seul l'anti-écho retire l'instru du haut-parleur.
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: sansCasque, noiseSuppression: sansCasque, autoGainControl: false },
+      audio: { echoCancellation: sansCasque, noiseSuppression: sansCasque, autoGainControl: false, sampleRate: 48000, ...{ voiceIsolation: sansCasque } },
     });
     try {
       await ctx.audioWorklet.addModule('/recorder-worklet.js');
       const src = ctx.createMediaStreamSource(stream);
       const node = new AudioWorkletNode(ctx, 'recorder', { numberOfOutputs: 0 });
-      const morceaux: { data: Float32Array; start: number }[] = [];
+      const morceaux: Morceau[] = [];
       const fin = new Promise<void>((res) => {
         node.port.onmessage = (e) => (e.data.fin ? res() : morceaux.push(e.data));
       });
@@ -265,11 +271,12 @@ export class Engine {
     const latence = (this.ctx.outputLatency || this.ctx.baseLatency || 0) + decalageMs / 1000;
     const zero = r.morceaux[0].start;
     const dernier = r.morceaux[r.morceaux.length - 1];
-    const tout = new Float32Array(dernier.start + dernier.data.length - zero);
-    for (const m of r.morceaux) tout.set(m.data, m.start - zero);
+    const tout = new Float32Array(dernier.start + dernier.data[0].length - zero);
+    const canal = meilleurCanal(r.morceaux);
+    for (const m of r.morceaux) tout.set(m.data[canal] ?? m.data[0], m.start - zero);
     const saut = Math.max(0, Math.round((r.depart + latence) * sr) - zero);
     const voix = tout.slice(saut);
-    return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr };
+    return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr) };
   }
 
   async mixer(p: Project): Promise<AudioBuffer> {

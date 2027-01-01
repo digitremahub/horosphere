@@ -7,7 +7,7 @@ import type { Voix } from './rnnoise.ts';
 export type Propre = { actif: boolean; bruit: number; sifflantes: number; niveau: boolean };
 export const PROPRE: Propre = { actif: true, bruit: 0.7, sifflantes: 0.5, niveau: true };
 
-function creerFFT(n: number) {
+export function creerFFT(n: number) {
   const cos = new Float32Array(n / 2), sin = new Float32Array(n / 2), rev = new Uint16Array(n);
   for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / n); sin[i] = Math.sin((2 * Math.PI * i) / n); }
   for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; rev[i] = j; }

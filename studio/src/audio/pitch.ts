@@ -61,8 +61,13 @@ export function detecter(x: Float32Array, sr: number): Float32Array {
       cumul += diff;
       cmnd[lag] = cumul > 0 ? (diff * lag) / cumul : 1;
     }
+    // Une note déjà tenue est gardée plus longtemps : sinon la correction
+    // s'allume et s'éteint au milieu d'une syllabe.
+    const tenue = t > 0 && f0[t - 1] > 0;
+    const seuil = tenue ? 0.35 : 0.18;
     for (let lag = lagMin; lag <= lagMax; lag++) {
-      if (cmnd[lag] >= 0.15) continue;
+      if (cmnd[lag] >= seuil) continue;
+      if (tenue && cmnd[lag] >= 0.18 && Math.abs(Math.log2(rate / lag / f0[t - 1])) > 0.25) continue;
       while (lag < lagMax && cmnd[lag + 1] < cmnd[lag]) lag++;
       const a = cmnd[lag - 1], b = cmnd[lag], c = cmnd[lag + 1];
       const den = a - 2 * b + c;
@@ -75,6 +80,19 @@ export function detecter(x: Float32Array, sr: number): Float32Array {
   for (let i = 1; i < n - 1; i++) {
     const a = f0[i - 1], b = f0[i], c = f0[i + 1];
     out[i] = Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
+  }
+  // Petits trous comblés, éclats trop courts pour être une note écartés.
+  for (let i = 1; i < n; i++) {
+    if (out[i] || !out[i - 1]) continue;
+    let j = i;
+    while (j < n && !out[j]) j++;
+    if (j < n && j - i <= 3 && Math.abs(Math.log2(out[j] / out[i - 1])) < 0.25) for (let k = i; k < j; k++) out[k] = out[i - 1] + ((out[j] - out[i - 1]) * (k - i + 1)) / (j - i + 1);
+  }
+  for (let i = 0; i < n; ) {
+    let j = i;
+    while (j < n && out[j]) j++;
+    if (j - i < 5) out.fill(0, i, j);
+    i = j + 1;
   }
   return out;
 }
@@ -101,50 +119,87 @@ export function corriger(x: Float32Array, sr: number, o: PitchOptions): Float32A
   }
 
   const trame = (ech: number) => Math.min(f0.length - 1, Math.max(0, Math.round(ech / (sr * PAS))));
-  const repos = Math.round(sr * PAS);
-
-  // 1. Marques d'analyse, une par période, calées sur les pics.
-  const marques: number[] = [];
-  const periodes: number[] = [];
-  let m = 0;
-  while (m < x.length) {
-    const f = f0[trame(m)];
-    const p = f ? sr / f : repos;
-    let pos = Math.round(m);
-    if (f) {
-      const r = Math.floor(p * (marques.length && periodes[periodes.length - 1] !== repos ? 0.15 : 0.5));
-      let max = -Infinity;
-      for (let i = Math.max(0, pos - r); i <= Math.min(x.length - 1, pos + r); i++) {
-        if (x[i] > max) { max = x[i]; pos = i; }
-      }
-    }
-    if (marques.length && pos <= marques[marques.length - 1]) pos = marques[marques.length - 1] + Math.ceil(p / 2);
-    if (pos >= x.length) break;
-    marques.push(pos);
-    periodes.push(p);
-    m = pos + p;
+  const out = x.slice();
+  // Chaque passage voisé est resynthétisé à part, entre son début et sa fin.
+  // Consonnes, souffles et silences restent l'enregistrement d'origine, intact.
+  for (let t = 0; t < f0.length; ) {
+    if (!f0[t]) { t++; continue; }
+    let u = t;
+    let utile = false;
+    while (u < f0.length && f0[u]) { utile ||= Math.abs(ratios[u] - 1) > 1e-4; u++; }
+    if (utile) voiser(x, out, Math.max(0, Math.round((t - 0.5) * PAS * sr)), Math.min(x.length, Math.round((u - 0.5) * PAS * sr)), sr, (e) => f0[trame(e)] || f0[t], (e) => ratios[trame(e)]);
+    t = u;
   }
-  if (!marques.length) return x.slice();
+  return out;
+}
 
-  // 2. Resynthèse : mêmes grains, espacés selon la hauteur voulue.
-  const out = new Float32Array(x.length);
-  const poids = new Float32Array(x.length);
+// Décalage fractionnaire : arrondir les grains à l'échantillon brouille les aigus.
+const PHASES = 64, DEMI = 8;
+const sinc = Array.from({ length: PHASES }, (_, p) => {
+  const c = new Float32Array(2 * DEMI);
+  let s = 0;
+  for (let i = 0; i < 2 * DEMI; i++) {
+    const d = i - DEMI + 1 - p / PHASES;
+    c[i] = (d ? Math.sin(Math.PI * d) / (Math.PI * d) : 1) * (0.5 + 0.5 * Math.cos((Math.PI * d) / (DEMI + 1)));
+    s += c[i];
+  }
+  return c.map((v) => v / s);
+});
+
+function voiser(x: Float32Array, out: Float32Array, a: number, b: number, sr: number, f: (e: number) => number, ratio: (e: number) => number) {
+  // 1. Une marque par période. La période exacte vient de la ressemblance
+  //    avec la période précédente, plus stable que le repérage des pics.
+  const p0 = sr / f(a);
+  let pos = a;
+  for (let i = a; i < Math.min(b, a + p0); i++) if (Math.abs(x[i]) > Math.abs(x[pos])) pos = i;
+  const marques = [pos];
+  while (true) {
+    const p = sr / f(pos), demi = Math.round(p / 2), jeu = Math.round(p * 0.12);
+    let mieux = Math.round(p), score = -Infinity;
+    for (let l = Math.round(p) - jeu; l <= Math.round(p) + jeu; l++) {
+      if (pos - demi < 0 || pos + l + demi >= x.length) break;
+      let xy = 0, yy = 1e-12;
+      for (let i = -demi; i < demi; i += 2) { const v = x[pos + l + i]; xy += x[pos + i] * v; yy += v * v; }
+      const c = xy / Math.sqrt(yy);
+      if (c > score) { score = c; mieux = l; }
+    }
+    if (pos + mieux >= b) break;
+    marques.push((pos += mieux));
+  }
+  if (marques.length < 4) return;
+
+  // 2. Grains de deux périodes, reposés à l'écart voulu. La fenêtre suit les
+  //    marques voisines : sans correction, la somme redonne exactement l'original.
+  const n = marques.length, debut = marques[0], fin = marques[n - 1];
+  const som = new Float32Array(fin - debut + 1), poids = new Float32Array(fin - debut + 1);
   let k = 0;
-  let ts = marques[0];
-  while (ts < x.length) {
-    while (k + 1 < marques.length && Math.abs(marques[k + 1] - ts) <= Math.abs(marques[k] - ts)) k++;
-    const centre = marques[k];
-    const P = Math.max(2, Math.round(periodes[k]));
-    const c = Math.round(ts);
-    for (let i = -P + 1; i < P; i++) {
-      const src = centre + i, dst = c + i;
-      if (src < 0 || src >= x.length || dst < 0 || dst >= x.length) continue;
-      const w = 0.5 + 0.5 * Math.cos((Math.PI * i) / P);
-      out[dst] += x[src] * w;
+  for (let ts = debut; ts <= fin + 0.5; ) {
+    while (k + 1 < n && Math.abs(marques[k + 1] - ts) <= Math.abs(marques[k] - ts)) k++;
+    const g = marques[k] - (marques[k - 1] ?? marques[k] - (marques[1] - marques[0]));
+    const d = (marques[k + 1] ?? marques[k] + (fin - marques[n - 2])) - marques[k];
+    let ent = Math.floor(ts), ph = Math.round((ts - ent) * PHASES);
+    if (ph === PHASES) { ent++; ph = 0; }
+    const h = sinc[PHASES - ph] ?? null;
+    for (let i = -g + 1; i < d; i++) {
+      const dst = ent + i - debut;
+      if (dst < 0 || dst >= som.length) continue;
+      const e = i - ph / PHASES;
+      const w = 0.5 + 0.5 * Math.cos((Math.PI * e) / (e < 0 ? g : d));
+      const c = marques[k] + i;
+      let v = 0;
+      // Retarder de ph revient à lire à c - ph, soit (c - 1) + (1 - ph).
+      if (h) for (let j = 0; j < 2 * DEMI; j++) v += h[j] * (x[c - 1 + j - DEMI + 1] ?? 0);
+      else v = x[c] ?? 0;
+      som[dst] += v * w;
       poids[dst] += w;
     }
-    ts += periodes[k] / (f0[trame(ts)] ? ratios[trame(ts)] : 1);
+    ts += (k + 1 < n ? d : g) / ratio(ts);
   }
-  for (let i = 0; i < out.length; i++) out[i] = poids[i] > 1e-3 ? out[i] / Math.max(0.5, poids[i]) : x[i];
-  return out;
+  // 3. Raccord de quelques ms avec l'original aux deux bouts.
+  const fondu = Math.min(Math.round(sr * 0.004), som.length >> 2);
+  for (let i = 0; i < som.length; i++) {
+    const m = Math.min(1, i / fondu, (som.length - 1 - i) / fondu);
+    const v = poids[i] > 1e-3 ? som[i] / Math.max(0.5, poids[i]) : x[debut + i];
+    out[debut + i] = x[debut + i] * (1 - m) + v * m;
+  }
 }
