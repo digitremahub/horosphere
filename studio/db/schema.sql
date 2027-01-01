@@ -33,4 +33,3 @@ CREATE TABLE IF NOT EXISTS clips (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS clips_user_idx ON clips (user_id, created_at);
-CREATE INDEX IF NOT EXISTS clips_plan_idx ON clips (plan, created_at);

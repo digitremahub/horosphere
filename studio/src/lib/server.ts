@@ -52,11 +52,9 @@ export async function utilisateur(): Promise<User | null> {
   return u ?? null;
 }
 
-/** Clips IA déjà décomptés : sur le mois en payant, depuis toujours en gratuit. */
-export async function clipsUtilises(sql: postgres.Sql, u: Pick<User, 'id' | 'plan'>): Promise<number> {
-  const [r] = u.plan === 'gratuit'
-    ? await sql`SELECT count(*)::int AS n FROM clips WHERE user_id = ${u.id} AND statut <> 'echec'`
-    : await sql`SELECT count(*)::int AS n FROM clips WHERE user_id = ${u.id} AND statut <> 'echec' AND created_at >= date_trunc('month', now())`;
+/** Clips IA décomptés depuis le début du mois. */
+export async function clipsUtilises(sql: postgres.Sql, u: Pick<User, 'id'>): Promise<number> {
+  const [r] = await sql`SELECT count(*)::int AS n FROM clips WHERE user_id = ${u.id} AND statut <> 'echec' AND created_at >= date_trunc('month', now())`;
   return r.n;
 }
 

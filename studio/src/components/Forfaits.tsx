@@ -7,7 +7,7 @@ const points = (p: Plan) => [
   `${p.pistes} pistes, ${p.projets === Infinity ? 'projets illimités' : `${p.projets} projets`}`,
   p.tousPresets ? 'Tous les presets et masterings' : 'AutoPitch et 4 presets rap',
   p.wav ? 'Export MP3 et WAV' : 'Export MP3',
-  p.slug === 'gratuit' ? '1 clip IA offert, visuels animés illimités' : `${p.clipsIA} clips IA par mois, visuels animés illimités`,
+  !p.clipsIA ? 'Visuels animés illimités, sans vidéo IA' : `${p.clipsIA} clips IA par mois, visuels animés illimités`,
   `Clips jusqu’à ${p.dureeClipMax === 180 ? '3 min' : `${p.dureeClipMax} s`}${p.filigrane ? ', avec la mention Cabine' : ', sans mention'}`,
   p.pubs ? 'Avec publicité, jamais pendant une prise' : 'Sans publicité',
 ];
@@ -64,7 +64,7 @@ export default function Forfaits() {
       {moi.email ? (
         <section className="bloc">
           <h2>Ton compte</h2>
-          <p style={{ marginTop: 6 }}>{moi.email}, forfait {plan.nom}. Clips IA utilisés : {moi.clipsUtilises} sur {plan.clipsIA}.</p>
+          <p style={{ marginTop: 6 }}>{moi.email}, forfait {plan.nom}.{plan.clipsIA > 0 && ` Clips IA utilisés ce mois-ci : ${moi.clipsUtilises} sur ${plan.clipsIA}.`}</p>
           <div className="rangee" style={{ gap: 20 }}>
             {plan.prixCentimes > 0 && <button className="lien" onClick={gerer}>Factures et résiliation</button>}
             <button className="lien" onClick={async () => { await api('/api/auth/logout', {}); recharger(); }}>Me déconnecter</button>

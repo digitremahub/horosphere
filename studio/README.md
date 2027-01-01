@@ -36,12 +36,11 @@ Le micro exige HTTPS (ou `localhost`).
 | Prix TTC par mois | 0 € | 4,99 € | 9,99 € |
 | Hors TVA (20 %) | | 4,16 € | 8,33 € |
 | Frais de carte (1,5 % + 0,25 €) | | 0,32 € | 0,40 € |
-| Clips IA, quota épuisé (0,36 € pièce) | 0,36 € une seule fois | 1,80 € | 4,32 € |
-| **Reste au pire** | **−0,36 €, hors pub** | **2,03 €** | **3,61 €** |
+| Clips IA, quota épuisé (0,36 € pièce) | aucun | 1,80 € | 4,32 € |
+| **Reste au pire** | **0 €, plus la pub** | **2,03 €** | **3,61 €** |
 
 Hypothèses : 0,06 $ par seconde de vidéo (LTX-2.3 Fast sur fal.ai, janvier 2027), 1 $ compté 1 €, carte européenne. Ne sont pas
 comptés : hébergement, e-mails, frais Stripe Billing, commission des stores (15 à 30 %).
-`CLIPS_GRATUITS_PAR_JOUR` plafonne la dépense du gratuit (50 par jour = 18 $).
 L'audio est traité sur le téléphone et ne coûte rien au serveur.
 
 ## Limites connues

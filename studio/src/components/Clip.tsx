@@ -93,7 +93,7 @@ export default function Clip() {
   }, []);
 
   const generer = async () => {
-    if (!moi.email && moi.configure.comptes) { dire('Connecte-toi pour utiliser ton clip IA offert.', true); return; }
+    if (!plan.clipsIA) return dire('La vidéo IA est dans les forfaits Studio et Pro.', true);
     try {
       const { id } = await api<{ id: string }>('/api/clip', { prompt });
       localStorage.setItem('cabine.clip', id);
@@ -173,7 +173,7 @@ export default function Clip() {
       <section className="ia">
         <h2>Vidéo générée par IA</h2>
         <p className="petit" style={{ marginTop: 6 }}>
-          {job && !video ? 'Ta vidéo se fabrique. Tu peux fermer l’app, elle t’attendra ici.' : `Décris un décor, l’IA le filme à ta place. ${reste > 1 ? `${reste} clips restants` : reste === 1 ? '1 clip restant' : 'Plus de clip disponible'}${plan.slug === 'gratuit' ? '' : ' ce mois-ci'}.`}
+          {job && !video ? 'Ta vidéo se fabrique. Tu peux fermer l’app, elle t’attendra ici.' : !plan.clipsIA ? 'Décris un décor, l’IA le filme à ta place. Inclus dans les forfaits Studio (5 par mois) et Pro (12 par mois).' : `Décris un décor, l’IA le filme à ta place. ${reste > 1 ? `${reste} clips restants` : reste === 1 ? '1 clip restant' : 'Plus de clip disponible'} ce mois-ci.`}
         </p>
         <div className="puces" style={{ marginTop: 14 }}>{IDEES.map(([n, p]) => <button key={n} className="puce" onClick={() => setPrompt(p)}>{n}</button>)}</div>
         <label className="champ">Ta scène<textarea rows={3} maxLength={500} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Une silhouette marche sur les quais, brouillard, lampadaires orange" /></label>

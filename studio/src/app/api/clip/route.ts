@@ -17,14 +17,8 @@ export async function POST(req: Request) {
     const sql = tx as unknown as ReturnType<typeof db>;
     const [frais] = await sql<Pick<User, 'id' | 'plan'>[]>`SELECT id, plan FROM users WHERE id = ${u.id} FOR UPDATE`;
     const plan = PLANS[frais.plan];
-    if ((await clipsUtilises(sql, frais)) >= plan.clipsIA) {
-      return { erreur: plan.slug === 'gratuit' ? 'Ton clip IA offert est utilisé. Le forfait Studio en donne 5 par mois.' : `Tes ${plan.clipsIA} clips IA du mois sont utilisés.`, status: 402 };
-    }
-    if (plan.slug === 'gratuit') {
-      await sql`SELECT pg_advisory_xact_lock(7301)`;
-      const [j] = await sql`SELECT count(*)::int AS n FROM clips WHERE plan = 'gratuit' AND statut <> 'echec' AND created_at > now() - interval '1 day'`;
-      if (j.n >= Number(process.env.CLIPS_GRATUITS_PAR_JOUR ?? 50)) return { erreur: "Les clips offerts du jour sont partis. Reviens demain, ou utilise les visuels animés.", status: 429 };
-    }
+    if (!plan.clipsIA) return { erreur: 'La vidéo IA est dans les forfaits Studio et Pro.', status: 402 };
+    if ((await clipsUtilises(sql, frais)) >= plan.clipsIA) return { erreur: `Tes ${plan.clipsIA} clips IA du mois sont utilisés.`, status: 402 };
     const [c] = await sql`INSERT INTO clips (user_id, plan, prompt) VALUES (${u.id}, ${plan.slug}, ${prompt}) RETURNING id`;
     return { id: c.id as string };
   });
