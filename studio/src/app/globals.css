@@ -185,3 +185,5 @@ input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 0; bord
   .tempo { font-size: 10.5px; }
   .pad { padding-inline: 8px; }
 }
+
+.diag { margin: 8px 0; padding: 9px 10px; background: var(--nuit); border-radius: 8px; font: 500 11.5px/1.5 'Archivo Variable', sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }

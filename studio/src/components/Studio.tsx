@@ -5,6 +5,7 @@ import { mp3, wav } from '@/audio/encode';
 import { engine } from '@/audio/engine';
 import { sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Casque } from '@/audio/micro';
+import { diagnostic, enTexte } from '@/audio/diagnostic';
 import { FORCES, type Bilan } from '@/audio/mastering';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
@@ -54,6 +55,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const [miens, setMiens] = useState<MonPreset[]>([]);
   const [casque, setCasque] = useState<Casque>('filaire');
   const [retard, setRetard] = useState<number | null>(null);
+  const [diag, setDiag] = useState<string | null>(null);
   const [bilan, setBilan] = useState<string | null>(null);
   const [cible, setCible] = useState<string | null>(null);
   const [master, setMaster] = useState<{ cle: string; bilan: Bilan } | null>(null);
@@ -242,19 +244,28 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!(await regler(id))) return dire('Il faut une instru sous cette voix pour régler leur équilibre.');
     dire('Voix réglée devant l’instru. « Annuler » revient en arrière.');
   });
-  /** La prise telle que le micro l'a captée, sans nettoyage ni effet. */
+  const brutDe = (t: Track) => engine.brut((t.clips.find((c) => c.id === clipId) ?? t.clips[0]).audioId);
+  /** La prise entière, telle que le micro l'a captée. MP3 mono : environ 1 Mo par minute. */
   const sortirBrute = (t: Track) => essayer('Préparation de la prise', async () => {
-    const b = await engine.brut((t.clips.find((c) => c.id === clipId) ?? t.clips[0]).audioId);
-    const f = new File([wav(b)], `${t.nom.replace(/[\\/:*?"<>|]/g, '')} brute ${b.sampleRate} Hz.wav`, { type: 'audio/wav' });
+    const b = await brutDe(t), mono = new AudioBuffer({ length: b.length, sampleRate: b.sampleRate });
+    mono.copyToChannel(b.getChannelData(0), 0);
+    const f = new File([await mp3(mono, (x) => setTache(`Encodage MP3, ${Math.round(x * 100)} %`), 128)], `${t.nom.replace(/[\\/:*?"<>|]/g, '')} brute.mp3`, { type: 'audio/mpeg' });
     const telecharger = () => {
       const a = document.createElement('a'), url = URL.createObjectURL(f);
       a.href = url; a.download = f.name; a.click();
       setTimeout(() => URL.revokeObjectURL(url), 60000);
-      dire('Prise brute téléchargée.');
+      dire(`Prise complète téléchargée, ${(f.size / 1e6).toFixed(1).replace('.', ',')} Mo.`);
     };
     if (!navigator.canShare?.({ files: [f] })) return telecharger();
     try { await navigator.share({ files: [f] }); }
     catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) telecharger(); }
+  });
+  const diagnostiquer = (t: Track) => essayer('Analyse de la voix', async () => {
+    const b = await brutDe(t);
+    await new Promise((res) => setTimeout(res, 30)); // laisse le message s'afficher
+    const d = diagnostic(b.getChannelData(0).subarray(0, 120 * b.sampleRate), b.sampleRate);
+    if (!d) return dire('Cette prise est trop courte ou silencieuse pour être analysée.');
+    setDiag(enTexte(t.nom, d, [`${casque}${casque === 'bluetooth' && retard ? ` ${Math.round(retard * 1000)} ms` : ''}${bilan ? `, ${bilan}` : ''}`, /\(([^)]*)\)/.exec(navigator.userAgent)?.[1] ?? '']));
   });
   const reglerRetard = () => essayer('Écoute des bips, ne bouge pas', async () => {
     setEtat('arret');
@@ -287,12 +298,12 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!piste) return;
     editer(clip ? deplacer(projet.pistes, clip.id, clip.debut + d) : projet.pistes.map((t) => (t.id === piste.id ? decalerPiste(t, d) : t)), `calage${clip?.id ?? piste.id}`);
   };
-  const exporter = (format: 'mp3' | 'wav') => {
+  const exporter = (format: 'mp3' | 'leger' | 'wav') => {
     if (format === 'wav' && !plan.wav) return dire('L’export WAV est dans les forfaits Studio et Pro.', true);
     engine.arreter(); setEtat('arret');
     return essayer('Mixage et mastering', async () => {
       const mix = await engine.mixer(projet);
-      const blob = format === 'wav' ? wav(mix) : await mp3(mix, (x) => setTache(`Encodage MP3, ${Math.round(x * 100)} %`));
+      const blob = format === 'wav' ? wav(mix) : await mp3(mix, (x) => setTache(`Encodage MP3, ${Math.round(x * 100)} %`), format === 'leger' ? 128 : 256);
       await sauverMedia({ id: uid(), blob, titre: projet.nom, cree: Date.now() });
       aller('partage');
     });
@@ -432,7 +443,20 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     </>
                   )}
                   {bilan && <p className="petit" style={{ marginTop: 8 }}>{bilan}.</p>}
-                  {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginTop: 8 }} disabled={occupe} onClick={() => sortirBrute(voix)}>Sortir la prise brute</button>}
+                  {voix && voix.clips.length > 0 && (
+                    <>
+                      <div className="pads deux" style={{ marginTop: 8 }}>
+                        <button className="pad" disabled={occupe} onClick={() => diagnostiquer(voix)}>Diagnostic</button>
+                        <button className="pad" disabled={occupe} onClick={() => sortirBrute(voix)}>Sortir la prise brute</button>
+                      </div>
+                      {diag && (
+                        <>
+                          <pre className="diag">{diag}</pre>
+                          <button className="bouton plein" onClick={() => navigator.clipboard.writeText(diag).then(() => dire('Diagnostic copié. Colle-le où tu veux.'), () => dire('Copie refusée : appuie longuement sur le texte pour le sélectionner.'))}>Copier le diagnostic</button>
+                        </>
+                      )}
+                    </>
+                  )}
                 </section>
                 <section className="groupe">
                   {voix && voix.clips.length > 0 && <button className="bouton clair plein" style={{ marginBottom: 10 }} disabled={occupe} onClick={() => reglerPiste(voix.id)}>Régler automatiquement</button>}
@@ -579,6 +603,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                   <button className="bouton" disabled={occupe} onClick={() => exporter('mp3')}>Sortir en MP3</button>
                   <button className="bouton clair" disabled={occupe} onClick={() => exporter('wav')}>Sortir en WAV</button>
                 </div>
+                <button className="bouton clair plein" style={{ marginTop: 8 }} disabled={occupe} onClick={() => exporter('leger')}>MP3 léger, morceau complet ({(duree * 0.016).toFixed(1).replace('.', ',')} Mo)</button>
                 <button className="bouton clair plein" style={{ marginTop: 8 }} onClick={() => aller('clip')}>Faire le clip sans visage</button>
                 <Pub />
               </>
