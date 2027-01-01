@@ -334,3 +334,42 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 .pli + .pli { margin-top: 0; }
 .pli-corps { padding-bottom: 14px; }
 .pli summary { font-size: 14.5px; }
+
+/* Ordinateur : la barre passe à gauche, les réglages s'ouvrent à côté des pistes. */
+.atelier, .gauche, .droite { display: contents; }
+@media (min-width: 1000px) {
+  .app { max-width: none; display: grid; grid-template: 'nav entete' 56px 'nav vue' minmax(0, 1fr) / 88px minmax(0, 1fr); }
+  .entete { grid-area: entete; height: 56px; padding: 0 20px; gap: 20px; }
+  .entete select { flex: 0 1 280px; font-size: 15px; }
+  .compte { margin-left: auto; height: 32px; padding: 0 14px; font-size: 13px; }
+  .nav { grid-area: nav; grid-template: repeat(4, 64px) / 1fr; align-content: start; gap: 4px; padding: 56px 8px 0; }
+  .nav button { height: 64px; border-radius: var(--r); font-size: 12px; }
+  .nav button[aria-current=page] { background: var(--fond-2); }
+  .nav svg { width: 21px; height: 21px; }
+  .vue { grid-area: vue; }
+  .vue:not(.plein) { padding: 12px 24px 40px; }
+  .vue:not(.plein) > * { max-width: 760px; margin-left: auto; margin-right: auto; }
+  .atelier { flex: 1; min-height: 0; display: flex; }
+  .gauche { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .droite { flex: 0 0 400px; min-height: 0; display: flex; flex-direction: column; background: var(--fond-2); border-left: 1px solid var(--trait); }
+  .droite .panneau { flex: 1; max-height: none; padding: 14px 18px 24px; }
+  .droite .tete-reglage { padding-right: 14px; }
+  .droite .onglets { border-top: 0; border-bottom: 1px solid var(--trait); }
+  .gauche .acces { justify-content: flex-start; gap: 14px; }
+  .gauche .acces > button:last-child { margin-left: auto; }
+  .gauche .outils { grid-auto-columns: 92px; }
+  .tl-defile { scrollbar-width: thin; scrollbar-color: var(--fond-3) transparent; }
+  .tl-defile::-webkit-scrollbar { display: block; }
+  .tl-pied .ajout { width: auto; padding: 0 18px; }
+  .transport { padding: 12px 20px; border-top: 1px solid var(--trait); }
+  .temps { font-size: 26px; }
+  .etapes, .panneau.simple > * { width: 100%; max-width: 720px; margin-left: auto; margin-right: auto; }
+  .panneau.simple { padding-top: 24px; }
+  .panneau.simple.bas { padding-top: 12px; }
+  .instrus { grid-template-columns: 1fr 1fr; }
+  .simple .tete-reglage { margin: -8px auto 12px; }
+  .toast { top: 66px; bottom: auto; }
+  .panneau.simple > .mode { display: block; }
+  button:not(:disabled), label.pad, .instrus label, select { cursor: pointer; }
+  button:not(:disabled):hover { filter: brightness(1.12); }
+}

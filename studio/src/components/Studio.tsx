@@ -1,6 +1,6 @@
 'use client';
 import { lireSecours, siLibre, viderSecours } from '@/audio/secours';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
 import { engine, reconstruire } from '@/audio/engine';
@@ -38,6 +38,9 @@ const sonDe = (t?: Son): Son => ({
   preset: t?.preset ?? 'studio', reglages: t?.reglages, effets: t?.effets ?? 1,
   autopitch: t?.autopitch ?? { ...getPreset('studio').pitch }, propre: t?.propre ?? PROPRE,
 });
+const ORDINATEUR = '(min-width: 1000px)';
+const ecouterLargeur = (f: () => void) => { const m = matchMedia(ORDINATEUR); m.addEventListener('change', f); return () => m.removeEventListener('change', f); };
+
 type Onglet = 'instru' | 'micro' | 'paroles' | 'projet' | 'sortie' | 'clip' | 'piste' | 'mix' | 'voix' | 'fx' | 'evo';
 const TITRES: Partial<Record<Onglet, string>> = { instru: 'Instrus', micro: 'Micro et casque', paroles: 'Paroles', projet: 'Projet', sortie: 'Exporter', clip: 'Morceau' };
 const DE_PISTE: Onglet[] = ['mix', 'voix', 'fx', 'evo'];
@@ -130,6 +133,15 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     }, 180);
     return () => clearTimeout(t);
   }, [signature, dire]);
+
+  const grand = useSyncExternalStore(ecouterLargeur, () => matchMedia(ORDINATEUR).matches, () => false);
+  // Clavier d'ordinateur : les raccourcis habituels d'un logiciel de son.
+  const clavier = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => clavier.current(e);
+    window.addEventListener('keydown', f);
+    return () => window.removeEventListener('keydown', f);
+  }, []);
 
   // Tout se prépare pendant que l'écran est au repos : l'appui sur Lire ou Rec est immédiat.
   useEffect(() => {
@@ -575,6 +587,20 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     </>
   );
 
+  clavier.current = (e) => {
+    const el = e.target as HTMLElement;
+    if (e.repeat || el.closest('input, textarea, select, [contenteditable]')) return;
+    const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && (k === 'z' || k === 'y')) { if (!rec) { e.preventDefault(); voyager(k === 'y' || e.shiftKey ? 'apres' : 'avant'); } return; }
+    if (ctrl || e.altKey || occupe) return;
+    if (k === ' ') {
+      if (el.matches('button:focus-visible')) return; // navigation au clavier : la barre appuie sur le bouton
+      e.preventDefault(); // sinon la barre réactive aussi le dernier bouton cliqué
+      if (rec) void stop(); else void lire();
+    } else if (k === 'r' && etat !== 'prepare' && (avance || etape === 'voix')) void enregistrer();
+    else if ((k === 'delete' || k === 'backspace') && clip && !rec) effacerClip();
+  };
+
   if (!avance) return (
     <>
       <ol className="etapes">
@@ -598,7 +624,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                 const on = projet.pistes.some((t) => maison(t) && (t.source ?? t.nom) === b.nom);
                 return <button key={b.slug} disabled={occupe} aria-pressed={on} onClick={() => (on ? lire() : poserBeat(b))}><svg viewBox="0 0 20 20" aria-hidden>{on && etat === 'joue' ? <path d="M4 4h4v12H4zM12 4h4v12h-4z" /> : <path d="M5 2v16l13-8z" />}</svg><span>{b.nom}<small>{b.style}</small></span></button>;
               })}
-              <label data-on={!!instru && !maison(instru)}><svg viewBox="0 0 20 20" aria-hidden className="trait"><path d="M10 13V3M6 7l4-4 4 4M3 13v4h14v-4" /></svg><span>Mon instru<small>{instru && !maison(instru) ? instru.source ?? instru.nom : 'Un fichier de ton téléphone'}</small></span><input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
+              <label data-on={!!instru && !maison(instru)}><svg viewBox="0 0 20 20" aria-hidden className="trait"><path d="M10 13V3M6 7l4-4 4 4M3 13v4h14v-4" /></svg><span>Mon instru<small>{instru && !maison(instru) ? instru.source ?? instru.nom : 'Un fichier de ton appareil'}</small></span><input type="file" accept="audio/*" hidden onChange={(e) => { importer(e.target.files?.[0], 'instru'); e.target.value = ''; }} /></label>
             </div>
           </>
         ) : etape === 'voix' && !prises.length ? (
@@ -683,13 +709,16 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const ouverte = !rec && !!onglet && onglet !== 'piste' && (dePiste || !DE_PISTE.includes(onglet));
   return (
     <>
-      {!ouverte && (
+      {/* Sur téléphone, ces blocs n'existent pas pour la mise en page ; sur ordinateur, ce sont deux colonnes. */}
+      <div className="atelier">
+      <div className="gauche">
+      {(!ouverte || grand) && (
         <>
           {timeline}
           {montage}
         </>
       )}
-      {!ouverte && !(onglet === 'piste' && !rec) && (rec ? (
+      {(!ouverte || grand) && !(onglet === 'piste' && !rec && !grand) && (rec ? (
         <div className="panneau bas"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans « Paroles » : elles s’affichent ici pendant la prise.</span>}</p></div>
       ) : (
         <div className="panneau bas">
@@ -702,13 +731,16 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           </div>
         </div>
       ))}
+      </div>
+      {(ouverte || (onglet === 'piste' && !rec)) && (
+      <div className="droite">
       {ouverte && (
         <div className="tete-reglage">
-          <button className="retour" onClick={() => setOnglet(null)}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4-6 6 6 6" /></svg>Pistes</button>
+          <button className="retour" onClick={() => setOnglet(null)}><svg viewBox="0 0 20 20" aria-hidden><path d="m12 4-6 6 6 6" /></svg>{grand ? 'Fermer' : 'Pistes'}</button>
           {dePiste ? (
             <select aria-label="Piste réglée" value={piste.id} style={{ color: couleur(piste, projet.pistes.indexOf(piste)) }} onChange={(e) => { const t = projet.pistes.find((x) => x.id === e.target.value)!; setChoisie(t.id); setClipId(null); if (onglet === 'voix' || onglet === 'fx') setOnglet(t.type === 'instru' ? 'fx' : 'voix'); }}>{projet.pistes.map((t) => <option key={t.id} value={t.id}>{t.nom}</option>)}</select>
           ) : <h2>{TITRES[onglet]}</h2>}
-          {retours}
+          {!grand && retours}
         </div>
       )}
       {ouverte && dePiste && (
@@ -991,6 +1023,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             )}
           </div>
       )}
+      </div>
+      )}
+      </div>
       <p className="etat-simple" role="status">{tache || rec || (casque === 'bluetooth' && !retard) ? info : ''}</p>
       <div className="transport">
         <div>
