@@ -373,3 +373,12 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
   button:not(:disabled), label.pad, .instrus label, select { cursor: pointer; }
   button:not(:disabled):hover { filter: brightness(1.12); }
 }
+
+.aide { position: fixed; z-index: 15; right: 16px; bottom: 90px; width: min(340px, calc(100vw - 32px)); max-height: calc(100dvh - 160px); overflow-y: auto; padding: 4px 16px 16px; background: var(--fond-3); border: 1px solid var(--trait); border-radius: var(--r); }
+.aide .tete-reglage { padding: 0; }
+.aide .tete-reglage h2 { text-align: left; }
+.aide dl { margin: 0 0 12px; }
+.aide dl > div { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; font-size: 13px; }
+.aide dd { margin: 0; display: flex; gap: 4px; }
+.aide kbd { padding: 2px 7px; border-radius: 4px; background: var(--nuit); font: inherit; font-size: 11.5px; font-weight: 650; }
+.acces > button[aria-pressed=true] { color: var(--soleil); }

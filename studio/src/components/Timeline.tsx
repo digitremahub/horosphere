@@ -42,7 +42,7 @@ type Geste =
 export default function Timeline(props: {
   projet: Project; choisie: string | null; clipId: string | null; rec: boolean; cible: string | null; aimant: boolean;
   zoomRef: React.RefObject<(f: number) => void>; onChoisir: (piste: string | null, clip: string | null) => void;
-  onPlacer: (pos: number) => void; onClip: (c: Clip) => void;
+  onPlacer: (pos: number) => void; onClip: (c: Clip) => void; onCopie: (c: Clip) => void;
   /** Ouvre tous les réglages d'une piste. */ onRegler?: (piste: string) => void;
   /** Sous la dernière piste. */ children?: React.ReactNode;
 }) {
@@ -178,6 +178,7 @@ export default function Timeline(props: {
       geste = null; appui = null; sale = true;
       if (e.type === 'pointercancel') return;
       if (fini?.mode === 'lecture') etat.current.onPlacer(fini.pos);
+      else if (fini?.mode === 'deplace' && e.altKey && fini.clip.debut !== fini.origine.debut) etat.current.onCopie(fini.clip);
       else if (fini && (fini.clip.debut !== fini.origine.debut || fini.clip.duree !== fini.origine.duree)) etat.current.onClip(fini.clip);
       else if (tape) {
         const v = viser(x, y);

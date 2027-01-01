@@ -38,6 +38,13 @@ const sonDe = (t?: Son): Son => ({
   preset: t?.preset ?? 'studio', reglages: t?.reglages, effets: t?.effets ?? 1,
   autopitch: t?.autopitch ?? { ...getPreset('studio').pitch }, propre: t?.propre ?? PROPRE,
 });
+const RACCOURCIS: [string, [string, string][]][] = [
+  ['Lecture', [['Espace', 'Lire ou arrêter'], ['Maj Espace', 'Lire depuis le début'], ['Entrée', 'Revenir au début'], ['R', 'Enregistrer ou arrêter la prise']]],
+  ['Morceaux', [['S', 'Couper au trait blanc'], ['Ctrl C', 'Copier'], ['Ctrl X', 'Couper et garder'], ['Ctrl V', 'Coller au trait blanc'], ['Alt glisser', 'Dupliquer'], ['Suppr', 'Effacer']]],
+  ['Pistes', [['Maj M', 'Couper le son'], ['Maj S', 'Écouter seule'], ['Maj T', 'Ajouter une piste'], ['Maj D', 'Dupliquer la piste'], ['Maj Suppr', 'Supprimer la piste']]],
+  ['Projet', [['Ctrl Z', 'Annuler'], ['Ctrl Maj Z', 'Rétablir'], ['Ctrl +', 'Zoomer'], ['Ctrl −', 'Dézoomer'], ['Ctrl /', 'Afficher cette liste']]],
+];
+
 const ORDINATEUR = '(min-width: 1000px)';
 const ecouterLargeur = (f: () => void) => { const m = matchMedia(ORDINATEUR); m.addEventListener('change', f); return () => m.removeEventListener('change', f); };
 
@@ -136,6 +143,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
 
   const grand = useSyncExternalStore(ecouterLargeur, () => matchMedia(ORDINATEUR).matches, () => false);
   // Clavier d'ordinateur : les raccourcis habituels d'un logiciel de son.
+  const [aide, setAide] = useState(false);
+  const copie = useRef<{ clip: Clip; piste: string; type: Track['type'] } | null>(null);
   const clavier = useRef<(e: KeyboardEvent) => void>(() => {});
   useEffect(() => {
     const f = (e: KeyboardEvent) => clavier.current(e);
@@ -536,7 +545,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const timeline = (
       <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
         onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
-        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))} onRegler={reglerLa}>
+        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))}
+        onCopie={(c) => { const n = { ...c, id: uid() }; editer(projetRef.current.pistes.map((t) => (t.clips.some((x) => x.id === c.id) ? { ...t, clips: [...t.clips, n] } : t))); setClipId(n.id); }} onRegler={reglerLa}>
         {avance && !rec && <button className="ajout" aria-pressed={onglet === 'piste'} onClick={() => pisteVide()}><svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste</button>}
       </Timeline>
   );
@@ -587,22 +597,75 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     </>
   );
 
+  const dupliquerPiste = (t: Track) => {
+    const n: Track = { ...t, id: uid(), nom: nomNeuf(), clips: t.clips.map((c) => ({ ...c, id: uid() })) };
+    editer(projet.pistes.flatMap((x) => (x.id === t.id ? [x, n] : [x])));
+    setChoisie(n.id);
+    setClipId(null);
+  };
+  const coller = () => {
+    const c = copie.current;
+    if (!c) return;
+    // Dans la piste choisie si elle est du même type, sinon là d'où vient le morceau.
+    const va = piste?.type === c.type ? piste : projet.pistes.find((t) => t.id === c.piste);
+    if (!va) return dire('Choisis une piste où coller le morceau.');
+    const n = { ...c.clip, id: uid(), debut: aimant ? aimanter(engine.position, projet.bpm) : engine.position };
+    editer(projet.pistes.map((t) => (t.id === va.id ? { ...t, clips: [...t.clips, n] } : t)));
+    setChoisie(va.id);
+    setClipId(n.id);
+  };
+  // Mêmes touches que BandLab : help.bandlab.com, « Studio Keyboard Shortcuts ».
   clavier.current = (e) => {
     const el = e.target as HTMLElement;
     if (e.repeat || el.closest('input, textarea, select, [contenteditable]')) return;
-    const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && (k === 'z' || k === 'y')) { if (!rec) { e.preventDefault(); voyager(k === 'y' || e.shiftKey ? 'apres' : 'avant'); } return; }
-    if (ctrl || e.altKey || occupe) return;
-    if (k === ' ') {
-      if (el.matches('button:focus-visible')) return; // navigation au clavier : la barre appuie sur le bouton
-      e.preventDefault(); // sinon la barre réactive aussi le dernier bouton cliqué
-      if (rec) void stop(); else void lire();
-    } else if (k === 'r' && etat !== 'prepare' && (avance || etape === 'voix')) void enregistrer();
-    else if ((k === 'delete' || k === 'backspace') && clip && !rec) effacerClip();
+    const k = e.key.toLowerCase(), ctrl = e.ctrlKey || e.metaKey, maj = e.shiftKey;
+    const fait = (f: () => unknown) => { e.preventDefault(); void f(); };
+    if (ctrl && k === '/') return fait(() => setAide((v) => !v));
+    if (k === 'escape') return setAide(false);
+    if (ctrl && k === 's') return fait(() => dire('Ton projet est déjà enregistré sur cet appareil.'));
+    if (e.altKey || occupe || etat === 'prepare') return;
+    if (k === ' ' || k === 'enter') {
+      if (el.matches('button:focus-visible, summary:focus-visible')) return; // navigation au clavier : la touche appuie sur le bouton
+      return fait(() => {
+        if (rec) return k === ' ' && stop();
+        if (k === ' ' && !maj) return lire();
+        placer(0);
+        if (k === ' ' && etat !== 'joue') return lire();
+      });
+    }
+    if (k === 'r' && !ctrl && !maj) { if (avance || etape === 'voix') fait(() => (rec ? stop() : enregistrer())); return; }
+    if (rec || !(avance || vuePistes)) return;
+    if (ctrl) {
+      if (k === 'z') fait(() => voyager(maj ? 'apres' : 'avant'));
+      else if (k === 'y') fait(() => voyager('apres'));
+      else if ((k === 'c' || k === 'x') && clip && piste && !getSelection()?.toString()) fait(() => { copie.current = { clip, piste: piste.id, type: piste.type }; if (k === 'x') effacerClip(); });
+      else if (k === 'v' && copie.current) fait(coller);
+      else if (k === '+' || k === '=') fait(() => zoomer.current(1.6));
+      else if (k === '-') fait(() => zoomer.current(1 / 1.6));
+    } else if (maj) {
+      if (k === 't' && avance) fait(pisteVide);
+      else if (!piste) return;
+      else if (k === 'm') fait(() => majPiste(piste.id, { muet: !piste.muet }));
+      else if (k === 's') fait(() => majPiste(piste.id, { solo: !piste.solo }));
+      else if (k === 'd') fait(() => dupliquerPiste(piste));
+      else if (k === 'delete' || k === 'backspace') fait(() => supprimer(piste));
+    } else if (k === 's') fait(couperIci);
+    else if ((k === 'delete' || k === 'backspace') && clip) fait(effacerClip);
   };
+  const panneauAide = aide && (
+    <aside className="aide" aria-label="Raccourcis clavier">
+      <div className="tete-reglage"><h2>Raccourcis clavier</h2><button className="retour" onClick={() => setAide(false)}>Fermer</button></div>
+      {RACCOURCIS.map(([titre, l]) => (
+        <dl key={titre}><h3>{titre}</h3>{l.map(([t, quoi]) => <div key={t}><dt>{quoi}</dt><dd>{t.split(' ').map((x) => <kbd key={x}>{x}</kbd>)}</dd></div>)}</dl>
+      ))}
+      <p className="petit">Sur Mac, Cmd remplace Ctrl.</p>
+    </aside>
+  );
+  const boutonAide = grand && <button aria-pressed={aide} onClick={() => setAide(!aide)}>Raccourcis</button>;
 
   if (!avance) return (
     <>
+      {panneauAide}
       <ol className="etapes">
         {ETAPES.map(([k, n], i) => {
           const fait = k === 'instru' ? !!instru : k === 'voix' ? prises.length > 0 : false;
@@ -676,6 +739,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
               {retours}
               <button onClick={() => setFeuille('paroles')}>Paroles</button>
               <button onClick={() => setFeuille('casque')}>Casque</button>
+              {boutonAide}
               <button onClick={() => changerMode(true)}>Mode avancé</button>
             </div>
           </>
@@ -710,6 +774,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   return (
     <>
       {/* Sur téléphone, ces blocs n'existent pas pour la mise en page ; sur ordinateur, ce sont deux colonnes. */}
+      {panneauAide}
       <div className="atelier">
       <div className="gauche">
       {(!ouverte || grand) && (
@@ -727,6 +792,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             <button onClick={() => setOnglet('instru')}>Instrus</button>
             <button onClick={() => setOnglet('micro')}>Micro</button>
             <button onClick={() => setOnglet('paroles')}>Paroles</button>
+            {boutonAide}
             <button onClick={() => changerMode(false)}>Mode simple</button>
           </div>
         </div>
