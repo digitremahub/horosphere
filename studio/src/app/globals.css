@@ -13,6 +13,8 @@
   color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; -webkit-tap-highlight-color: transparent; }
+/* Sans ça, tirer vers le bas recharge la page, même en pleine prise. */
+html, body { overscroll-behavior: none; }
 html { background: var(--nuit); }
 body { font: 400 14px/1.4 'Archivo Variable', sans-serif; color: var(--texte); -webkit-text-size-adjust: 100%; }
 button, input, select, textarea { font: inherit; color: inherit; }

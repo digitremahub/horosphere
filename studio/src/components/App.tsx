@@ -19,6 +19,8 @@ const VUES: [Vue, string, string][] = [
   ['forfaits', 'Forfaits', 'm10 2 2.4 5.2 5.6.6-4.200 3.800 1.200 5.600L10 14.400 5 17.200l1.200-5.600L2 7.800l5.600-.6z'],
 ];
 
+const OCCUPE = 'Prise en cours : touche le bouton rouge pour la terminer.';
+
 export default function App() {
   const [vue, setVue] = useState<Vue>('studio');
   const [moi, setMoi] = useState<Moi>({ email: null, plan: 'gratuit', clipsUtilises: 0, configure: { comptes: false, video: false, paiement: false } });
@@ -99,11 +101,12 @@ export default function App() {
   const modifier = useCallback((f: (p: Project) => Project) => {
     setProjets((l) => l && l.map((p) => (p.id === courant ? { ...f(p), modifie: Date.now() } : p)));
   }, [courant]);
-  const aller = useCallback((v: Vue) => { engine.arreter(); setVue(v); }, []);
+  const aller = useCallback((v: Vue) => { if (engine.enPrise) return dire(OCCUPE); engine.arreter(); setVue(v); }, [dire]);
 
   const valeur = useMemo(() => projet && { moi, plan, recharger, projet, modifier, aller, dire }, [moi, plan, recharger, projet, modifier, aller, dire]);
 
   const changer = (id: string) => {
+    if (engine.enPrise) return dire(OCCUPE);
     engine.arreter();
     engine.placer(0);
     if (id !== '+') return setCourant(id);

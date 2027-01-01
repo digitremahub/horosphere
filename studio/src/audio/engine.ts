@@ -8,6 +8,7 @@ import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
 import { bandeEtroite, meilleurCanal } from './prise.ts';
+import { noterSecours, verrouiller, viderSecours, type Entete, type Morceau } from './secours.ts';
 import { lireAudio, type AudioData } from './store.ts';
 
 const toBuffer = (a: AudioData, canaux = a.canaux) => {
@@ -22,6 +23,15 @@ function assembler(morceaux: Morceau[]) {
   for (const m of morceaux) x.set(m.data[canal] ?? m.data[0], m.start - zero);
   return { x, zero };
 }
+
+/** Morceaux captés → voix calée sur la tête de lecture. */
+function prendre(morceaux: Morceau[], e: Entete): AudioData['canaux'] | null {
+  if (!morceaux.length) return null;
+  const { x, zero } = assembler(morceaux);
+  const voix = x.slice(Math.max(0, Math.round((e.depart + e.retard + e.decalage / 1000) * e.sampleRate) - zero));
+  return voix.length < e.sampleRate * 0.3 ? null : [voix];
+}
+export const reconstruire = prendre;
 
 /** Le détecteur de voix n'accepte que du 48 kHz. */
 async function en48k(b: AudioBuffer): Promise<Float32Array> {
@@ -67,7 +77,6 @@ function esquive(p: Project, bufs: Map<string, AudioBuffer>[], db: number, de: n
 
 /** `etroit` : le micro n'a rien capté dans les aigus (Bluetooth, mode appel). */
 export type Prise = { canaux: Float32Array[]; sampleRate: number; etroit: boolean; micro: Micro };
-type Morceau = { data: Float32Array[]; start: number };
 
 export class Engine {
   private ctx?: AudioContext;
@@ -87,7 +96,13 @@ export class Engine {
   private t0 = 0;
   private p0 = 0;
   joue = false;
-  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number; retard: number; micro: Micro };
+  private rec?: { stream: MediaStream; node: AudioWorkletNode; src: MediaStreamAudioSourceNode; morceaux: Morceau[]; fin: Promise<void>; depart: number; retard: number; micro: Micro; casque: Casque; fermer: () => void };
+  /** Une prise se prépare ou tourne : rien ne doit l'arrêter à part le bouton rouge. */
+  enPrise = false;
+  /** Ce qui a coupé le son pendant la dernière prise, pour l'expliquer. */
+  incidents: string[] = [];
+  /** Micro perdu pour de bon : l'écran doit terminer et garder la prise. */
+  surPerte?: () => void;
 
   /** À appeler depuis un geste utilisateur (exigence iOS). */
   async contexte(): Promise<AudioContext> {
@@ -361,7 +376,13 @@ export class Engine {
   }
 
   /** `retard` (s) : trajet mesuré casque → micro ; à défaut, celui qu'annonce le téléphone. */
-  async enregistrer(p: Project, de: number, casque: Casque = 'filaire', retard?: number): Promise<void> {
+  async enregistrer(p: Project, de: number, casque: Casque = 'filaire', decalage = 0, retard?: number): Promise<void> {
+    this.enPrise = true;
+    this.incidents = [];
+    try { await this.demarrer(p, de, casque, decalage, retard); } catch (e) { this.enPrise = false; throw e; }
+  }
+
+  private async demarrer(p: Project, de: number, casque: Casque, decalage: number, retard?: number) {
     await this.contexte();
     // Pendant la prise, le téléphone ne joue qu'un fichier déjà mixé : les
     // effets calculés en direct pouvaient créer des micro-coupures.
@@ -377,12 +398,73 @@ export class Engine {
       if (!ok) throw new Error('Enregistrement annulé.');
       const annonce = ctx.outputLatency || ctx.baseLatency || 0;
       // Beaucoup de téléphones n'annoncent pas le retard du Bluetooth.
-      this.rec = { stream, node, src, morceaux, fin, depart: this.t0, micro, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce) };
+      const r = { stream, node, src, morceaux, fin, depart: this.t0, micro, casque, retard: retard ?? (casque === 'bluetooth' && annonce < 0.1 ? 0.2 : annonce), fermer: () => {} };
+      this.rec = r;
+      r.fermer = this.proteger(ctx, { de, depart: r.depart, retard: r.retard, decalage, sampleRate: ctx.sampleRate }, morceaux);
+      this.surveiller(stream);
     } catch (e) {
       stream.getTracks().forEach((t) => t.stop());
       this.entree = undefined;
       throw e;
     }
+  }
+
+  private incident(quoi: string) {
+    const s = Math.max(0, Math.floor(this.position));
+    this.incidents.push(`${quoi} à ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`);
+  }
+
+  /** Copie de secours toutes les 2 s, et relance du son si le téléphone le suspend. */
+  private proteger(ctx: AudioContext, entete: Entete, morceaux: Morceau[]): () => void {
+    const lacher = verrouiller();
+    let ecrits = 0, suite: Promise<unknown> = viderSecours().then(() => noterSecours({ entete }));
+    const ecrire = () => {
+      const l = morceaux.slice(ecrits);
+      ecrits = morceaux.length;
+      // Téléphone plein : la prise continue en mémoire, sans filet.
+      if (l.length) suite = suite.then(() => noterSecours({ morceaux: l })).catch(() => {});
+    };
+    const iv = setInterval(ecrire, 2000);
+    const reveiller = () => { if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {}); };
+    const change = () => { if (ctx.state !== 'running') { this.incident('son suspendu par le téléphone'); reveiller(); } };
+    const visible = () => { if (document.hidden) { this.incident('app en arrière-plan'); ecrire(); } else reveiller(); };
+    ctx.addEventListener('statechange', change);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      clearInterval(iv);
+      ecrire();
+      ctx.removeEventListener('statechange', change);
+      document.removeEventListener('visibilitychange', visible);
+      lacher();
+    };
+  }
+
+  private surveiller(stream: MediaStream) {
+    const t = stream.getAudioTracks()[0];
+    t.onmute = () => this.incident('micro pris par une autre app');
+    t.onended = () => { void this.reprendreMicro(stream); };
+    if (t.readyState === 'ended') void this.reprendreMicro(stream);
+  }
+
+  /** Micro coupé (appel, casque débranché…) : on le rouvre et la prise continue, calée. */
+  private async reprendreMicro(perdu: MediaStream) {
+    const r = this.rec;
+    if (!r || !this.ctx || r.stream !== perdu) return;
+    this.incident('micro coupé');
+    for (let i = 0; i < 8; i++) {
+      try {
+        const { stream } = await this.ouvrirMicro(r.casque);
+        if (this.rec !== r) return stream.getTracks().forEach((t) => t.stop());
+        r.src.disconnect();
+        r.stream = stream;
+        r.src = this.ctx.createMediaStreamSource(stream);
+        r.src.connect(r.node);
+        if (this.entree) r.src.connect(this.entree);
+        return this.surveiller(stream);
+      } catch { await new Promise((res) => setTimeout(res, 700)); }
+      if (this.rec !== r) return;
+    }
+    this.surPerte?.();
   }
 
   /** Joue des bips dans le casque collé au micro et mesure leur retard (s). */
@@ -416,19 +498,19 @@ export class Engine {
   /** Rend la prise calée : l'échantillon 0 correspond à la tête de lecture. */
   async finir(decalageMs: number): Promise<Prise | null> {
     const r = this.rec;
+    this.enPrise = false;
     if (!r || !this.ctx) return null;
     this.rec = undefined;
     r.node.port.postMessage('stop');
     await Promise.race([r.fin, new Promise((res) => setTimeout(res, 500))]);
     this.arreter();
+    r.fermer();
     r.src.disconnect();
     r.stream.getTracks().forEach((t) => t.stop());
     this.entree = undefined;
     const sr = this.ctx.sampleRate;
-    if (!r.morceaux.length) return null;
-    const { x, zero } = assembler(r.morceaux);
-    const voix = x.slice(Math.max(0, Math.round((r.depart + r.retard + decalageMs / 1000) * sr) - zero));
-    return voix.length < sr * 0.3 ? null : { canaux: [voix], sampleRate: sr, etroit: bandeEtroite(voix, sr), micro: r.micro };
+    const canaux = prendre(r.morceaux, { de: 0, depart: r.depart, retard: r.retard, decalage: decalageMs, sampleRate: sr });
+    return canaux && { canaux, sampleRate: sr, etroit: bandeEtroite(canaux[0], sr), micro: r.micro };
   }
 
   private async rendre(p: Project, de: number, nu = false, max = Infinity): Promise<AudioBuffer> {

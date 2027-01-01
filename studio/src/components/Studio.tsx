@@ -1,8 +1,9 @@
 'use client';
+import { lireSecours, siLibre, viderSecours } from '@/audio/secours';
 import { useEffect, useRef, useState } from 'react';
 import { BEATS, rendreBeat, type Beat } from '@/audio/beats';
 import { mp3, wav } from '@/audio/encode';
-import { engine } from '@/audio/engine';
+import { engine, reconstruire } from '@/audio/engine';
 import { lireAudio, prisesPerdues, sauverAudio, sauverMedia, supprimerProjet } from '@/audio/store';
 import type { Casque } from '@/audio/micro';
 import { diagnostic, enTexte } from '@/audio/diagnostic';
@@ -250,7 +251,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setEcoute(null);
     setCible(o.refait?.piste ?? pisteLibre(projet.pistes, choisie)?.id ?? null);
     try {
-      await engine.enregistrer(o.refait ? { ...projet, pistes: effacer(projet.pistes, o.refait.clip) } : projet, depart.current, casque, casque === 'bluetooth' && retard ? retard : undefined);
+      await engine.enregistrer(o.refait ? { ...projet, pistes: effacer(projet.pistes, o.refait.clip) } : projet, depart.current, casque, decalage, casque === 'bluetooth' && retard ? retard : undefined);
       setEtat('rec');
     } catch (e) { engine.arreter(); setEtat('arret'); dire(message(e)); }
   };
@@ -258,7 +259,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setEtat('arret');
     const prise = await engine.finir(decalage);
     engine.placer(depart.current);
-    if (!prise) return dire('Prise trop courte, rien n’a été gardé.');
+    if (!prise) { viderSecours().catch(() => {}); return dire('Prise trop courte, rien n’a été gardé.'); }
     const b = new AudioBuffer({ length: prise.canaux[0].length, sampleRate: prise.sampleRate });
     b.copyToChannel(prise.canaux[0] as Float32Array<ArrayBuffer>, 0);
     const pic = prise.canaux[0].reduce((m, v) => Math.max(m, Math.abs(v)), 0);
@@ -270,8 +271,10 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       localStorage.setItem('cabine.casque', 'bluetooth');
       if (!prise.etroit) dire(`Casque Bluetooth détecté : règle son retard dans « ${avance ? 'Micro' : 'Casque'} », sinon ta voix tombera à côté de l’instru.`);
     }
-    setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}`);
+    setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}${engine.incidents.length ? `. Coupures : ${engine.incidents.slice(0, 6).join(', ')}` : ''}`);
+    if (engine.incidents.some((i) => i.startsWith('micro coupé'))) dire('Le téléphone a coupé le micro pendant la prise. Ce qui a été capté est gardé.');
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
+    viderSecours().catch(() => {});
     const r = aRefaire.current, ancienne = r && projetRef.current.pistes.find((x) => x.id === r.piste && x.clips.some((c) => c.id === r.clip));
     const fini = ancienne ? poserVoix({ ...t, nom: '', clips: ancienne.clips.map((c) => (c.id === r.clip ? t.clips[0] : c)) }, ancienne) : poserVoix(t, projetRef.current.pistes.find((x) => x.id === cible && !x.clips.length));
     setClipId(avance ? fini.clips[0].id : null);
@@ -280,6 +283,62 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     setEcoute(null);
     if (await engine.jouer(projetRef.current, depart.current)) setEtat('joue');
   });
+  const stopRef = useRef(stop);
+  stopRef.current = stop;
+  useEffect(() => {
+    engine.surPerte = () => { if (etatRef.current === 'rec') void stopRef.current(); };
+    return () => { engine.surPerte = undefined; };
+  }, []);
+
+  // Rien ne doit couper une prise : ni la veille, ni le bouton retour, ni un rechargement.
+  const enPrise = etat === 'rec' || etat === 'prepare';
+  const retour = useRef(false);
+  useEffect(() => {
+    if (!enPrise) return;
+    let fini = false, veille: WakeLockSentinel | undefined;
+    const eveiller = async () => {
+      if (document.hidden) return;
+      try {
+        const v = await navigator.wakeLock.request('screen');
+        if (fini) void v.release(); else veille = v;
+      } catch { if (!fini) dire('Ton téléphone refuse de garder l’écran allumé (économie d’énergie ?). Touche l’écran de temps en temps pendant la prise.'); }
+    };
+    void eveiller();
+    if (!retour.current) { history.pushState(history.state, ''); retour.current = true; }
+    const arriere = () => { history.pushState(history.state, ''); dire('Prise en cours : touche le bouton rouge pour la terminer.'); };
+    const quitter = (e: BeforeUnloadEvent) => e.preventDefault();
+    document.addEventListener('visibilitychange', eveiller);
+    window.addEventListener('popstate', arriere);
+    window.addEventListener('beforeunload', quitter);
+    return () => {
+      fini = true;
+      void veille?.release();
+      document.removeEventListener('visibilitychange', eveiller);
+      window.removeEventListener('popstate', arriere);
+      window.removeEventListener('beforeunload', quitter);
+    };
+  }, [enPrise, dire]);
+
+  // La page est morte pendant une prise : on ramène ce qui avait été capté.
+  const secouru = useRef(false);
+  useEffect(() => {
+    if (secouru.current || engine.enPrise) return;
+    secouru.current = true;
+    siLibre(async () => {
+      const s = await lireSecours();
+      if (!s) return;
+      const canaux = reconstruire(s.morceaux, s.entete);
+      if (canaux) {
+        const b = new AudioBuffer({ length: canaux[0].length, sampleRate: s.entete.sampleRate });
+        b.copyToChannel(canaux[0] as Float32Array<ArrayBuffer>, 0);
+        poserVoix(await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, s.entete.de), undefined);
+        if (!avance) setEtape('voix');
+        dire('Ta dernière prise avait été interrompue. Elle est récupérée.');
+      }
+      await viderSecours();
+    }).catch(() => {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   /** Dose la voix et l'instru. Rend faux si rien à doser (pas d'instru sous la voix). */
   const regler = async (id: string) => {
     setTache('Réglage de ta voix');
