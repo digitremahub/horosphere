@@ -45,6 +45,8 @@ export type Track = {
   autopitch: { actif: boolean; force: number; vitesse: number };
 };
 
+export type Boucle = { de: number; a: number; on: boolean };
+
 export type Project = {
   id: string;
   nom: string;
@@ -56,6 +58,8 @@ export type Project = {
   mastering: string;
   /** Retouches du master ; absent = aucune. */
   finition?: Finition;
+  /** Passage rejoué en boucle, en secondes. */
+  boucle?: Boucle;
   pistes: Track[];
   modifie: number;
 };

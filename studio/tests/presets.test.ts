@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NEUTRE, PRESETS, RACK, regler, reglagesDe, retoucher, valeursDe } from '../src/lib/presets.ts';
+import { NEUTRE, PRESETS, getPreset, RACK, regler, reglagesDe, retoucher, valeursDe } from '../src/lib/presets.ts';
 
 test('sans retouche, le preset est intact ; une retouche ne le modifie pas', () => {
   for (const p of [...PRESETS, NEUTRE]) {
@@ -40,4 +40,11 @@ test('régler un effet éteint l’allume', () => {
   const sec = PRESETS.find((p) => !p.delay && !p.reverb)!;
   const q = regler(sec, retoucher(sec, retoucher(sec, undefined, 'delayTemps', 0.5), 'reverbDuree', 2));
   assert.ok(q.delay!.niveau > 0 && q.delay!.temps === 0.5 && q.reverb!.niveau > 0 && q.reverb!.duree === 2);
+});
+test('« Original » ne touche à rien, et reste modifiable', () => {
+  const o = PRESETS[0];
+  assert.equal(o.slug, 'original');
+  assert.ok(o.brut && o.neutre && o.gratuit && !o.pitch.actif && !o.eq.length && !o.air && !o.saturation && !o.largeur && !o.delay && !o.reverb && o.gain === 1 && o.comp.ratio === 1);
+  assert.equal(regler(o, retoucher(o, undefined, 'reverb', 0.4)).reverb!.niveau, 0.2);
+  assert.equal(getPreset('inconnu').slug, 'studio');
 });

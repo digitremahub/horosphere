@@ -382,3 +382,7 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 .aide dd { margin: 0; display: flex; gap: 4px; }
 .aide kbd { padding: 2px 7px; border-radius: 4px; background: var(--nuit); font: inherit; font-size: 11.5px; font-weight: 650; }
 .acces > button[aria-pressed=true] { color: var(--soleil); }
+.retours button[aria-pressed=true] { color: var(--soleil); }
+.retours button[aria-pressed=true] svg { stroke-width: 2.3; }
+@media (max-width: 420px) { .acces { gap: 0; } .acces > button { padding: 0 5px; } .acces .retours button { width: 31px; } }
+@media (max-width: 385px) { .panneau.bas { padding-left: 6px; padding-right: 6px; } .acces > button { padding: 0 3px; font-size: 12px; } .acces .retours button { width: 28px; } }

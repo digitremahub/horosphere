@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, fusionner, niveauClip, pisteLibre, rogner } from '../src/lib/edition.ts';
+import { boucleIci, calerBoucle, replier, aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, fusionner, niveauClip, pisteLibre, rogner } from '../src/lib/edition.ts';
 import type { Project, Track } from '../src/lib/project.ts';
 
 const piste = () => [{ id: 't', clips: [{ id: 'a', audioId: 's', debut: 2, de: 1, duree: 6 }] }] as unknown as Track[];
@@ -50,4 +50,14 @@ test('fondus et volume d’un morceau', () => {
   assert.deepEqual([0, 0.5, 1.5, 3, 4].map((t) => niveauClip(c, t)), [0, 0.25, 0.5, 0.25, 0]);
   assert.equal(niveauClip({ ...c, duree: 1.5 }, 0.5), 0.5); // plus longs que le morceau : réduits ensemble
   assert.equal(niveauClip({ id: 'a', audioId: 'x', debut: 0, de: 0, duree: 4 }, 0), 1);
+});
+test('la boucle se cale sur les temps et la position y revient', () => {
+  assert.deepEqual(calerBoucle(0.9, 4.2, 120), { de: 1, a: 4 });
+  assert.deepEqual(calerBoucle(3, 3.1, 120), { de: 3, a: 4 });
+  assert.deepEqual(boucleIci(5, 120), { de: 4, a: 12 });
+  const t = { de: 2, a: 4 };
+  assert.equal(replier(3, 0.5, t), 3.5);
+  assert.equal(replier(3, 1, t), 2);
+  assert.equal(replier(3, 5.5, t), 2.5);
+  assert.equal(replier(3, 5.5, null), 8.5);
 });

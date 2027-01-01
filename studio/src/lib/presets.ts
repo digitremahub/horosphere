@@ -39,6 +39,8 @@ export type VoicePreset = {
   plus?: Record<Plus, number>;
   /** Instru : aucun traitement tant qu'on ne touche à rien. */
   neutre?: boolean;
+  /** Voix : le nettoyage est coupé aussi, on entend la prise d'origine. */
+  brut?: boolean;
 };
 
 const PLUS: Record<Plus, number> = {
@@ -51,96 +53,102 @@ export const NEUTRE: VoicePreset = {
   coupeBas: 20, eq: [], air: 0, comp: { seuil: -10, ratio: 1, attaque: 0.01, relache: 0.15 }, saturation: 0, largeur: 0, gain: 1, neutre: true,
 };
 
+// La voix arrive déjà nettoyée, éclaircie et régulière : un preset donne un
+// caractère, il ne corrige pas. Tous les sons de voix principale sortent au même
+// volume (`gain`, mesuré sur de vraies voix), sinon le plus fort semble le meilleur.
 export const PRESETS: VoicePreset[] = [
   {
+    ...NEUTRE, slug: 'original', nom: 'Original', brut: true,
+    description: 'Ta prise telle que le micro l’a captée, sans aucun traitement. À modifier comme tu veux',
+  },
+  {
     slug: 'studio', genre: 'rap', nom: 'Studio', gratuit: true,
-    description: 'Voix naturelle, pleine et devant. Le bon départ',
+    description: 'Nette, naturelle et devant. Le bon départ',
     pitch: { actif: false, force: 0.6, vitesse: 60 },
-    coupeBas: 80, eq: [[280, -2.5, 0.9], [3600, 2, 0.8]], air: 3,
-    comp: { seuil: -26, ratio: 3, attaque: 0.012, relache: 0.18 },
-    saturation: 0.06, largeur: 0, delay: { temps: 1, retour: 0.2, niveau: 0.05 },
-    reverb: { duree: 0.9, niveau: 0.05 }, gain: 1,
+    coupeBas: 80, eq: [[260, -1.5, 0.9], [3200, 1, 0.8]], air: 0.5,
+    comp: { seuil: -24, ratio: 2.5, attaque: 0.015, relache: 0.18, genou: 12 },
+    saturation: 0.05, largeur: 0, reverb: { duree: 0.7, niveau: 0.16, pre: 0.015, bas: 400, haut: 8000 }, gain: 0.99,
   },
   {
     slug: 'trap', genre: 'rap', nom: 'Trap', gratuit: true,
-    description: 'Voix devant, autotune net, delay à la noire',
+    description: 'Autotune net, voix brillante, écho qui passe de gauche à droite',
     pitch: { actif: true, force: 1, vitesse: 15 },
-    coupeBas: 110, eq: [[300, -4, 1.1], [3200, 3, 0.9]], air: 4,
-    comp: { seuil: -26, ratio: 5, attaque: 0.004, relache: 0.12 },
-    saturation: 0.18, largeur: 0.15, delay: { temps: 1, retour: 0.28, niveau: 0.16 },
-    reverb: { duree: 1.4, niveau: 0.1 }, gain: 1,
+    coupeBas: 110, eq: [[300, -3, 1], [3000, 2, 0.9]], air: 1,
+    comp: { seuil: -28, ratio: 4, attaque: 0.005, relache: 0.11, genou: 6 },
+    saturation: 0.12, largeur: 0.12, delay: { temps: 1, retour: 0.3, niveau: 0.14, bas: 500, haut: 4000, pingpong: true },
+    reverb: { duree: 1.5, niveau: 0.16, pre: 0.03, bas: 450, haut: 7000 }, gain: 1.08,
   },
   {
     slug: 'boombap', genre: 'rap', nom: 'Boom bap', gratuit: true,
-    description: 'Voix brute et chaude, presque sans effet',
+    description: 'Chaude et granuleuse, au sec, comme sur bande',
     pitch: { actif: false, force: 0.5, vitesse: 80 },
-    coupeBas: 90, eq: [[180, 1.5, 0.8], [450, -2.5, 1], [2400, 2.5, 0.8]], air: 1,
-    comp: { seuil: -22, ratio: 4, attaque: 0.01, relache: 0.18 },
-    saturation: 0.2, largeur: 0, reverb: { duree: 0.5, niveau: 0.06 }, gain: 1,
+    coupeBas: 75, coupeHaut: 11000, eq: [[170, 2.5, 0.8], [480, -2, 1], [1900, 1.5, 0.8]], air: -1.5,
+    comp: { seuil: -22, ratio: 3.5, attaque: 0.02, relache: 0.16, genou: 10 },
+    saturation: 0.28, largeur: 0, reverb: { duree: 0.4, niveau: 0.2, bas: 300, haut: 4500 }, gain: 0.65,
   },
   {
     slug: 'drill', genre: 'rap', nom: 'Drill', gratuit: true,
-    description: 'Sombre, serrée, attaque agressive',
+    description: 'Sombre et collée à l’oreille, attaque dure, écho court',
     pitch: { actif: false, force: 0.7, vitesse: 40 },
-    coupeBas: 120, eq: [[260, -3, 1], [1800, 2, 1.2], [4200, 4, 1]], air: 2,
-    comp: { seuil: -30, ratio: 8, attaque: 0.002, relache: 0.08 },
-    saturation: 0.18, largeur: 0.08, delay: { temps: 0.75, retour: 0.18, niveau: 0.1 },
-    reverb: { duree: 0.9, niveau: 0.07 }, gain: 1,
+    coupeBas: 120, eq: [[220, 1, 1], [420, -3, 1], [1700, 2.5, 1.1]], air: -3.5,
+    comp: { seuil: -32, ratio: 7, attaque: 0.003, relache: 0.07, genou: 4 },
+    saturation: 0.18, largeur: 0.06, delay: { temps: 0.75, retour: 0.15, niveau: 0.09, bas: 600, haut: 2500 },
+    reverb: { duree: 0.9, niveau: 0.16, pre: 0.01, bas: 400, haut: 4000 }, gain: 1.12,
   },
   {
-    slug: 'clair', genre: 'rap', nom: 'Brute', gratuit: true,
-    description: 'Presque rien d’ajouté, pour interlude ou parlé',
+    slug: 'clair', genre: 'rap', nom: 'Naturel', gratuit: true,
+    description: 'Ta voix nettoyée, à peine tenue. Pour un interlude ou du parlé',
     pitch: { actif: false, force: 0.5, vitesse: 80 },
-    coupeBas: 85, eq: [[320, -2, 1], [3000, 1.5, 0.8]], air: 2,
-    comp: { seuil: -20, ratio: 3, attaque: 0.012, relache: 0.2 },
-    saturation: 0.05, largeur: 0, gain: 1,
+    coupeBas: 70, eq: [[300, -1, 1]], air: 0,
+    comp: { seuil: -20, ratio: 2, attaque: 0.02, relache: 0.22, genou: 15 },
+    saturation: 0, largeur: 0, gain: 0.97,
   },
   {
     slug: 'melo', genre: 'rap', nom: 'Mélo', gratuit: false,
-    description: 'Rap chanté, autotune souple, grande reverb',
-    pitch: { actif: true, force: 1, vitesse: 45 },
-    coupeBas: 120, eq: [[350, -4, 1], [2800, 2, 0.8]], air: 6,
-    comp: { seuil: -28, ratio: 4, attaque: 0.006, relache: 0.16 },
-    saturation: 0.1, largeur: 0.35, delay: { temps: 0.5, retour: 0.35, niveau: 0.18 },
-    reverb: { duree: 3, niveau: 0.24 }, gain: 0.95,
+    description: 'Rap chanté : autotune souple, voix doublée, grande pièce derrière',
+    pitch: { actif: true, force: 0.9, vitesse: 45 },
+    coupeBas: 110, eq: [[320, -2.5, 1], [2600, 1.5, 0.8]], air: 1.5,
+    comp: { seuil: -26, ratio: 3, attaque: 0.01, relache: 0.18, genou: 12 },
+    saturation: 0.06, largeur: 0.15, delay: { temps: 0.5, retour: 0.3, niveau: 0.12, bas: 500, haut: 3500, pingpong: true },
+    reverb: { duree: 2.6, niveau: 0.34, pre: 0.045, bas: 450, haut: 7500 }, plus: { ...PLUS, chorus: 0.2, chorusVitesse: 0.6, chorusProf: 0.35 }, gain: 0.95,
   },
   {
     slug: 'rage', genre: 'rap', nom: 'Rage', gratuit: false,
-    description: 'Autotune robot, voix saturée et large',
+    description: 'Autotune robot, voix saturée et élargie',
     pitch: { actif: true, force: 1, vitesse: 0 },
-    coupeBas: 130, eq: [[400, -3, 1], [2200, 4, 0.9]], air: 5,
-    comp: { seuil: -34, ratio: 10, attaque: 0.002, relache: 0.07 },
-    saturation: 0.7, largeur: 0.4, delay: { temps: 0.5, retour: 0.3, niveau: 0.14 },
-    reverb: { duree: 1.8, niveau: 0.14 }, gain: 0.85,
+    coupeBas: 130, eq: [[380, -3, 1], [2000, 2.5, 0.9]], air: -2.5,
+    comp: { seuil: -30, ratio: 6, attaque: 0.003, relache: 0.08, genou: 4 },
+    saturation: 0.6, largeur: 0.25, delay: { temps: 0.5, retour: 0.25, niveau: 0.1, bas: 600, haut: 3500, pingpong: true },
+    reverb: { duree: 1.6, niveau: 0.2, pre: 0.02, bas: 500, haut: 6000 }, plus: { ...PLUS, distTon: 6000 }, gain: 0.41,
   },
   {
     slug: 'adlibs', genre: 'rap', nom: 'Ad-libs', gratuit: false,
-    description: 'Fond de scène : large, loin, filtré',
+    description: 'Derrière la voix principale : large, loin, filtrée',
     pitch: { actif: true, force: 1, vitesse: 10 },
-    coupeBas: 260, coupeHaut: 8500, eq: [[1500, 2, 0.8]], air: 0,
-    comp: { seuil: -32, ratio: 8, attaque: 0.003, relache: 0.1 },
-    saturation: 0.25, largeur: 0.7, delay: { temps: 0.75, retour: 0.42, niveau: 0.3 },
-    reverb: { duree: 2.4, niveau: 0.28 }, gain: 0.7,
+    coupeBas: 280, coupeHaut: 7500, eq: [[1500, 2, 0.8]], air: 0,
+    comp: { seuil: -30, ratio: 6, attaque: 0.003, relache: 0.1, genou: 6 },
+    saturation: 0.2, largeur: 0.55, delay: { temps: 0.75, retour: 0.4, niveau: 0.24, bas: 500, haut: 3000, pingpong: true },
+    reverb: { duree: 2.2, niveau: 0.36, pre: 0.02, bas: 500, haut: 5000 }, gain: 0.53,
   },
   {
     slug: 'doubles', genre: 'rap', nom: 'Doubles', gratuit: false,
-    description: 'Pour appuyer les fins de phase',
+    description: 'Sous la voix principale, pour appuyer les fins de phase',
     pitch: { actif: true, force: 1, vitesse: 15 },
-    coupeBas: 200, eq: [[400, -5, 1], [5000, 3, 0.9]], air: 3,
-    comp: { seuil: -34, ratio: 10, attaque: 0.002, relache: 0.08 },
-    saturation: 0.15, largeur: 0.6, reverb: { duree: 1.1, niveau: 0.1 }, gain: 0.65,
+    coupeBas: 220, coupeHaut: 9000, eq: [[400, -3, 1], [3000, 1, 0.9]], air: -4,
+    comp: { seuil: -32, ratio: 8, attaque: 0.002, relache: 0.08, genou: 4 },
+    saturation: 0.12, largeur: 0.6, reverb: { duree: 0.9, niveau: 0.16, bas: 500, haut: 5000 }, gain: 0.67,
   },
   {
     slug: 'telephone', genre: 'rap', nom: 'Téléphone', gratuit: false,
     description: 'Intro ou pont façon répondeur',
     pitch: { actif: false, force: 0.5, vitesse: 40 },
-    coupeBas: 480, coupeHaut: 3200, eq: [[1400, 6, 1.2]], air: 0,
-    comp: { seuil: -30, ratio: 8, attaque: 0.003, relache: 0.1 },
-    saturation: 0.6, largeur: 0, gain: 0.9,
+    coupeBas: 450, coupeHaut: 3200, eq: [[1400, 5, 1.1]], air: 0,
+    comp: { seuil: -28, ratio: 8, attaque: 0.003, relache: 0.1 },
+    saturation: 0.45, largeur: 0, gain: 0.56,
   },
 ];
 
-export const getPreset = (slug: string) => PRESETS.find((p) => p.slug === slug) ?? PRESETS[0];
+export const getPreset = (slug: string) => PRESETS.find((p) => p.slug === slug) ?? PRESETS.find((p) => p.slug === 'studio')!;
 
 /** Retouches rapides : tonalité en dB, le reste de 0 à 1. */
 type Rapide = 'grave' | 'medium' | 'aigu' | 'comp' | 'satu' | 'echo' | 'reverb' | 'largeur';
@@ -168,11 +176,11 @@ export const reglagesDe = (p: VoicePreset): Required<Reglages> => ({
   grave: 0, medium: 0, aigu: 0,
   comp: (-p.comp.seuil - 10) / 30, satu: p.saturation, largeur: p.largeur,
   echo: (p.delay?.niveau ?? 0) / ECHO_MAX, reverb: (p.reverb?.niveau ?? 0) / REVERB_MAX,
-  coupeBas: p.coupeBas, coupeHaut: p.coupeHaut ?? OUVERT, graveF: p.neutre ? 90 : 180, graveQ: 0.7, pres: 0, presF: 4000, mediumF: 1500, mediumQ: 0.7, aiguF: 9000,
-  seuil: p.comp.seuil, ratio: p.comp.ratio, attaque: p.comp.attaque * 1000, relache: p.comp.relache * 1000, genou: 8, sortie: enDb(p.gain),
-  delayTemps: p.delay?.temps ?? 1, delayRetour: p.delay?.retour ?? 0.28, delayBas: 350, delayHaut: 3500, pingpong: 0,
-  reverbDuree: p.reverb?.duree ?? 1.4, reverbPre: 0, reverbBas: 300, reverbHaut: OUVERT,
-  ...PLUS, transpose: 0, formant: 0,
+  coupeBas: p.coupeBas, coupeHaut: p.coupeHaut ?? OUVERT, graveF: p.neutre ? 90 : 180, graveQ: 0.7, pres: 0, presF: 4000, mediumF: 1500, mediumQ: 0.7, aiguF: p.airF ?? 9000,
+  seuil: p.comp.seuil, ratio: p.comp.ratio, attaque: p.comp.attaque * 1000, relache: p.comp.relache * 1000, genou: p.comp.genou ?? 8, sortie: enDb(p.gain),
+  delayTemps: p.delay?.temps ?? 1, delayRetour: p.delay?.retour ?? 0.28, delayBas: p.delay?.bas ?? 350, delayHaut: p.delay?.haut ?? 3500, pingpong: p.delay?.pingpong ? 1 : 0,
+  reverbDuree: p.reverb?.duree ?? 1.4, reverbPre: (p.reverb?.pre ?? 0) * 1000, reverbBas: p.reverb?.bas ?? 300, reverbHaut: p.reverb?.haut ?? OUVERT,
+  ...PLUS, ...p.plus, transpose: 0, formant: 0,
 });
 /** Valeurs réellement appliquées, retouches comprises. */
 export function valeursDe(p: VoicePreset, r?: Reglages): Required<Reglages> {

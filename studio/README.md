@@ -25,7 +25,7 @@ Le micro exige HTTPS (ou `localhost`).
 
 - `src/audio/` : AutoPitch (`pitch.ts`), effets (`chain.ts`), lecture, prise et mixage
   (`engine.ts`), instrus synthétisées (`beats.ts`), MP3 et WAV, stockage sur le téléphone.
-- `src/lib/presets.ts` : presets et styles. Ajouter un style = ajouter des données ici.
+- `src/lib/presets.ts` : presets et styles (volumes égalisés sur de vraies voix ; « Original » ne traite rien). Ajouter un style = ajouter des données ici.
 - `src/lib/plans.ts` : forfaits, quotas et calcul de marge.
 - `src/components/` : interface. `visuels.ts` dessine les décors animés gratuits.
 

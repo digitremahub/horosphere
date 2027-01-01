@@ -1,11 +1,12 @@
 'use client';
 import { useState } from 'react';
 import { PLANS, type Plan } from '@/lib/plans';
+import { PRESETS } from '@/lib/presets';
 import { api, message, useApp } from './ctx';
 
 const points = (p: Plan) => [
   `Pistes illimitées, ${p.projets === Infinity ? 'projets illimités' : `${p.projets} projets`}`,
-  p.tousPresets ? 'Tous les presets et masterings' : 'AutoPitch et 5 presets rap',
+  p.tousPresets ? 'Tous les presets et masterings' : `AutoPitch et ${PRESETS.filter((x) => x.gratuit).length} presets rap`,
   p.wav ? 'Export MP3 et WAV' : 'Export MP3',
   !p.clipsIA ? 'Visuels animés illimités, sans vidéo IA' : `${p.clipsIA} clips IA par mois, visuels animés illimités`,
   `Clips jusqu’à ${p.dureeClipMax === 180 ? '3 min' : `${p.dureeClipMax} s`}${p.filigrane ? ', avec la mention Cabine' : ', sans mention'}`,

@@ -1,6 +1,6 @@
 import { NEUTRE, getMastering, getPreset, regler } from '../lib/presets.ts';
 import { PAS_EVO, pourEvoluer, suivre } from '../lib/evolution.ts';
-import { finProjet, niveauClip } from '../lib/edition.ts';
+import { finProjet, niveauClip, replier } from '../lib/edition.ts';
 import type { Clip, Project, Track } from '../lib/project.ts';
 import { garderVoix, lireVoix } from './cache.ts';
 import { doser, presence, type Balance } from './balance.ts';
@@ -90,11 +90,22 @@ function esquive(p: Project, bufs: Map<string, AudioBuffer>[], db: number, de: n
 /** `etroit` : le micro n'a rien capté dans les aigus (Bluetooth, mode appel). */
 export type Prise = { canaux: Float32Array[]; sampleRate: number; etroit: boolean; micro: Micro };
 
+type Tour = { clic: GainNode; sources: AudioScheduledSourceNode[]; gains: Map<string, { gain: GainNode; pan: StereoPannerNode }>; master?: AudioNode; fin?: number };
+const eteindre = (t: Tour) => {
+  for (const s of t.sources) { try { s.stop(); } catch { /* jamais démarrée */ } }
+  t.clic.disconnect();
+  t.master?.disconnect();
+};
+
 export class Engine {
   private ctx?: AudioContext;
-  private master?: AudioNode;
-  private gains = new Map<string, { gain: GainNode; pan: StereoPannerNode }>();
-  private sources: AudioScheduledSourceNode[] = [];
+  private tours: Tour[] = [];
+  private suite?: ReturnType<typeof setTimeout>;
+  private tour: { de: number; a: number } | null = null;
+  private niveaux?: Project;
+  private metro = false;
+  /** Passage à répéter, pris en compte au prochain départ. */
+  boucle: { de: number; a: number } | null = null;
   private bruts = new Map<string, AudioBuffer>();
   private lectures = new Map<string, Promise<AudioBuffer>>();
   private corriges = new Map<string, Promise<AudioBuffer>>();
@@ -261,7 +272,7 @@ export class Engine {
   /** 0 quand la balance évolue : un second réglage s'en charge. */
   private balance(t: Track) { return t.evolutions?.pan?.length ? 0 : t.pan; }
 
-  private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number, nu = false) {
+  private monter(ctx: BaseAudioContext, p: Project, bufs: Map<string, AudioBuffer>[], quand: number, de: number, nu = false, fin = Infinity) {
     const plat = nu ? ctx.createGain() : null;
     const master = plat ? { entree: plat as AudioNode, sortie: plat as AudioNode } : chaineMaster(ctx, getMastering(p.mastering), p.finition);
     const sources: AudioScheduledSourceNode[] = [];
@@ -299,7 +310,7 @@ export class Engine {
       gains.set(t.id, { gain, pan });
       for (const c of t.clips) {
         const passe = Math.max(0, de - c.debut);
-        const reste = c.duree - passe;
+        const reste = Math.min(c.duree - passe, fin - Math.max(de, c.debut));
         if (reste <= 0.005) continue;
         const t0 = quand + Math.max(0, c.debut - de);
         const src = ctx.createBufferSource();
@@ -308,7 +319,7 @@ export class Engine {
         const bord = ctx.createGain();
         const f = Math.min(0.004, reste / 2), reduit = Math.min(1, c.duree / ((c.fi ?? 0) + (c.fo ?? 0) || 1));
         bord.gain.setValueAtTime(0, t0);
-        for (const x of [passe + f, (c.fi ?? 0) * reduit, c.duree - (c.fo ?? 0) * reduit, c.duree - f].filter((x) => x >= passe + f && x <= c.duree - f).sort((a, b) => a - b))
+        for (const x of [passe + f, (c.fi ?? 0) * reduit, c.duree - (c.fo ?? 0) * reduit, passe + reste - f].filter((x) => x >= passe + f && x <= passe + reste - f).sort((a, b) => a - b))
           bord.gain.linearRampToValueAtTime(niveauClip(c, x), t0 + x - passe);
         bord.gain.linearRampToValueAtTime(0, t0 + reste);
         src.connect(bord).connect(entree);
@@ -319,9 +330,32 @@ export class Engine {
     return { master, sources, gains };
   }
 
+  get enBoucle() { return this.joue && !!this.tour; }
   get position() {
     if (!this.joue || !this.ctx) return this.p0;
-    return Math.max(this.p0, this.p0 + this.ctx.currentTime - this.t0);
+    return replier(this.p0, Math.max(0, this.ctx.currentTime - this.t0), this.tour);
+  }
+
+  /** Clic à chaque temps, plus aigu sur le premier de la mesure. Jamais dans l'export. */
+  private tic(ctx: AudioContext, bpm: number, quand: number, de: number, duree: number) {
+    const mesure = 240 / bpm, sr = ctx.sampleRate, b = ctx.createBuffer(1, Math.round(mesure * sr), sr), x = b.getChannelData(0);
+    for (let k = 0; k < 4; k++) {
+      const a = Math.round((k * mesure * sr) / 4), n = Math.min(Math.round(0.06 * sr), x.length - a);
+      for (let i = 0; i < n; i++) x[a + i] = 0.5 * Math.sin((2 * Math.PI * (k ? 1000 : 1500) * i) / sr) * Math.exp(-i / (0.011 * sr));
+    }
+    const s = ctx.createBufferSource(), clic = ctx.createGain();
+    s.buffer = b;
+    s.loop = true;
+    clic.gain.value = this.metro ? 1 : 0;
+    s.connect(clic).connect(ctx.destination);
+    s.start(quand, de % mesure);
+    if (duree < Infinity) s.stop(quand + duree);
+    return { s, clic };
+  }
+  get metronome() { return this.metro; }
+  set metronome(v: boolean) {
+    this.metro = v;
+    for (const t of this.tours) t.clic.gain.value = v ? 1 : 0;
   }
 
   async jouer(p: Project, de: number, decompte = 0, fond?: AudioBuffer | null, dansFond = 0): Promise<boolean> {
@@ -335,23 +369,48 @@ export class Engine {
     const debut = ctx.currentTime + 0.12;
     this.t0 = debut + decompte * noire;
     this.p0 = de;
-    if (fond === undefined) {
-      const m = this.monter(ctx, p, bufs, this.t0, de);
-      m.master.sortie.connect(this.analyser!);
-      this.master = m.master.sortie;
-      this.gains = m.gains;
-      this.sources = m.sources;
-    } else if (fond) {
-      const s = ctx.createBufferSource();
-      s.buffer = fond;
-      s.connect(this.analyser!);
-      s.start(this.t0, dansFond);
-      this.master = s;
-      this.gains = new Map();
-      this.sources = [s];
-    }
+    // Une prise n'est jamais en boucle : elle écraserait ce qu'on vient de chanter.
+    const tour = (this.tour = this.boucle && !this.enPrise && de < this.boucle.a - 0.02 ? { ...this.boucle } : null);
+    const retard = fond === undefined ? RETARD_PISTE + RETARD_MASTER : 0;
+    this.niveaux = p;
+    /** Un passage complet, qui commence à l'instant `quand`. */
+    const passer = (quand: number, d: number) => {
+      const { s, clic } = this.tic(ctx, p.bpm, quand + retard, d, tour ? tour.a - d : Infinity);
+      const t: Tour = { clic, sources: [s], gains: new Map() };
+      if (fond === undefined) {
+        const m = this.monter(ctx, p, bufs, quand, d, false, tour?.a);
+        m.master.sortie.connect(this.analyser!);
+        t.master = m.master.sortie;
+        t.gains = m.gains;
+        t.sources.push(...m.sources);
+        // Volumes touchés depuis le départ de la boucle.
+        for (const x of this.niveaux!.pistes) { const n = t.gains.get(x.id); if (n) { n.gain.gain.value = this.niveau(x, this.niveaux!); n.pan.pan.value = this.balance(x); } }
+      } else if (fond && !this.tours.length) {
+        const f = ctx.createBufferSource();
+        f.buffer = fond;
+        if (tour) { f.loop = true; f.loopStart = dansFond - de + tour.de; f.loopEnd = dansFond - de + tour.a; }
+        f.connect(this.analyser!);
+        f.start(quand, dansFond);
+        t.master = f;
+        t.sources.push(f);
+      }
+      this.tours.push(t);
+      if (!tour) return;
+      // Le passage suivant est prêt un peu avant la fin de celui-ci : aucun trou, et les échos se finissent.
+      const apres = quand + tour.a - d;
+      this.suite = setTimeout(() => {
+        if (moi !== this.lecture) return;
+        passer(apres, tour.de);
+        // Le fond mixé tourne tout seul : seul le premier passage le porte.
+        const vieux = this.tours.filter((x) => x.fin !== undefined && x.fin < ctx.currentTime);
+        vieux.forEach(eteindre);
+        this.tours = this.tours.filter((x) => !vieux.includes(x));
+      }, Math.max(0, (apres - ctx.currentTime - 1.2) * 1000));
+      if (fond === undefined) t.fin = apres + 3;
+    };
+    passer(this.t0, de);
     for (let i = 0; i < decompte; i++) {
-      const o = ctx.createOscillator(), g = ctx.createGain(), t = debut + i * noire + (fond === undefined ? RETARD_PISTE + RETARD_MASTER : 0);
+      const o = ctx.createOscillator(), g = ctx.createGain(), t = debut + i * noire + retard;
       o.frequency.value = i === 0 ? 1500 : 1000;
       g.gain.setValueAtTime(0.35, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.06);
@@ -364,10 +423,9 @@ export class Engine {
   }
 
   private couper() {
-    for (const s of this.sources) { try { s.stop(); } catch { /* jamais démarrée */ } }
-    this.sources = [];
-    this.master?.disconnect();
-    this.master = undefined;
+    clearTimeout(this.suite);
+    this.tours.forEach(eteindre);
+    this.tours = [];
   }
 
   arreter() {
@@ -382,8 +440,9 @@ export class Engine {
   /** Volume, pan, muet et solo s'appliquent sans relancer la lecture. */
   reglerNiveaux(p: Project) {
     if (!this.ctx) return;
-    for (const t of p.pistes) {
-      const n = this.gains.get(t.id);
+    this.niveaux = p;
+    for (const { gains } of this.tours) for (const t of p.pistes) {
+      const n = gains.get(t.id);
       n?.gain.gain.setTargetAtTime(this.niveau(t, p), this.ctx.currentTime, 0.015);
       n?.pan.pan.setTargetAtTime(this.balance(t), this.ctx.currentTime, 0.015);
     }

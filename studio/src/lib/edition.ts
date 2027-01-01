@@ -30,6 +30,22 @@ export const aimanter = (s: number, bpm: number) => {
   return Math.max(0, Math.round(s / pas) * pas);
 };
 
+/** Passage à répéter, calé sur les temps, d'au moins deux temps. */
+export function calerBoucle(de: number, a: number, bpm: number): { de: number; a: number } {
+  const noire = 60 / bpm, i = Math.max(0, Math.round(Math.min(de, a) / noire)), j = Math.max(i + 2, Math.round(Math.max(de, a) / noire));
+  return { de: i * noire, a: j * noire };
+}
+/** Les quatre mesures où se trouve `pos`. */
+export const boucleIci = (pos: number, bpm: number) => {
+  const mesure = 240 / bpm, m = Math.floor(pos / mesure + 1e-6);
+  return calerBoucle(m * mesure, (m + 4) * mesure, bpm);
+};
+/** Où en est la lecture après `ecoule` secondes : au bout du passage, elle revient à son début. */
+export const replier = (p0: number, ecoule: number, tour: { de: number; a: number } | null) => {
+  const x = p0 + ecoule;
+  return !tour || x < tour.a ? x : tour.de + ((x - tour.a) % (tour.a - tour.de));
+};
+
 const surClip = (pistes: Track[], id: string, f: (c: Clip) => Clip[]) =>
   pistes
     .map((t) => (t.clips.some((c) => c.id === id) ? { ...t, clips: t.clips.flatMap((c) => (c.id === id ? f(c) : [c])) } : t));

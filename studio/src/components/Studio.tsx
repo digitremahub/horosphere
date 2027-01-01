@@ -12,8 +12,8 @@ import { FORCES, type Bilan } from '@/audio/mastering';
 import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
 import { MASTERINGS, NOTES, FINITION, NEUTRE, PRESETS, RACK, getPreset, reglagesDe, retoucher, valeursDe, type Cle, type Molettes, type Finition, type MonPreset, type Reglages, type VoicePreset } from '@/lib/presets';
-import { aimanter, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer, nomPiste, pisteLibre } from '@/lib/edition';
-import { uid, type Clip, type Track } from '@/lib/project';
+import { aimanter, boucleIci, calerBoucle, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer, nomPiste, pisteLibre } from '@/lib/edition';
+import { uid, type Boucle, type Clip, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
 import Pub from './Pub';
 import Timeline, { couleur } from './Timeline';
@@ -40,7 +40,7 @@ const sonDe = (t?: Son): Son => ({
   autopitch: t?.autopitch ?? { ...getPreset('studio').pitch }, propre: t?.propre ?? PROPRE,
 });
 const RACCOURCIS: [string, [string, string][]][] = [
-  ['Lecture', [['Espace', 'Lire ou arrêter'], ['Maj Espace', 'Lire depuis le début'], ['Entrée', 'Revenir au début'], ['R', 'Enregistrer ou arrêter la prise']]],
+  ['Lecture', [['Espace', 'Lire ou arrêter'], ['Maj Espace', 'Lire depuis le début'], ['Entrée', 'Revenir au début'], ['R', 'Enregistrer ou arrêter la prise'], ['C', 'Lecture en boucle'], ['M', 'Métronome']]],
   ['Morceaux', [['S', 'Couper au trait blanc'], ['Ctrl C', 'Copier'], ['Ctrl X', 'Couper et garder'], ['Ctrl V', 'Coller au trait blanc'], ['Alt glisser', 'Dupliquer'], ['Suppr', 'Effacer']]],
   ['Pistes', [['Maj M', 'Couper le son'], ['Maj S', 'Écouter seule'], ['Maj T', 'Ajouter une piste'], ['Maj D', 'Dupliquer la piste'], ['Maj Suppr', 'Supprimer la piste']]],
   ['Projet', [['Ctrl Z', 'Annuler'], ['Ctrl Maj Z', 'Rétablir'], ['Ctrl +', 'Zoomer'], ['Ctrl −', 'Dézoomer'], ['Ctrl /', 'Afficher cette liste']]],
@@ -142,6 +142,19 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     return () => clearTimeout(t);
   }, [signature, dire]);
 
+  const boucle = projet.boucle, cleBoucle = boucle?.on ? `${boucle.de}|${boucle.a}` : '';
+  const boucleAvant = useRef(cleBoucle);
+  useEffect(() => {
+    const [de, a] = cleBoucle.split('|').map(Number);
+    engine.boucle = cleBoucle ? { de, a } : null;
+    if (boucleAvant.current === cleBoucle) return;
+    boucleAvant.current = cleBoucle;
+    if (etatRef.current === 'joue') engine.jouer(projetRef.current, engine.position).catch((e) => dire(message(e)));
+  }, [cleBoucle, dire]);
+  useEffect(() => () => { engine.boucle = null; }, []);
+  const [metro, setMetro] = useState(() => localStorage.getItem('cabine.metro') === '1');
+  useEffect(() => { engine.metronome = metro; localStorage.setItem('cabine.metro', metro ? '1' : '0'); }, [metro]);
+
   const grand = useSyncExternalStore(ecouterLargeur, () => matchMedia(ORDINATEUR).matches, () => false);
   // Le modèle de voix (12 Mo) arrive pendant qu'on choisit son instru, pas après la prise.
   useEffect(() => {
@@ -171,7 +184,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     const boucle = () => {
       const pos = engine.position;
       if (horloge.current) horloge.current.textContent = temps(pos);
-      if (etatRef.current === 'joue' && duree && pos > duree + 1.5) { engine.arreter(); engine.placer(0); setEtat('arret'); }
+      if (etatRef.current === 'joue' && duree && !engine.enBoucle && pos > duree + 1.5) { engine.arreter(); engine.placer(0); setEtat('arret'); }
       raf = requestAnimationFrame(boucle);
     };
     raf = requestAnimationFrame(boucle);
@@ -269,9 +282,11 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const lire = async () => {
     if (etat === 'joue' || etat === 'prepare') { engine.arreter(); return setEtat('arret'); }
     if (!duree) return dire('Choisis d’abord une instru, ou enregistre une voix.');
+    const pos = engine.position, b = projet.boucle;
+    const depuis = b?.on ? (pos < b.de || pos >= b.a - 0.02 ? b.de : pos) : pos >= duree ? 0 : pos;
     setEcoute(null);
     setEtat('prepare');
-    try { if (await engine.jouer(projet, engine.position >= duree ? 0 : engine.position)) setEtat('joue'); }
+    try { if (await engine.jouer(projet, depuis)) setEtat('joue'); }
     catch (e) { setEtat('arret'); dire(message(e)); }
   };
   const depart = useRef(0);
@@ -510,7 +525,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const appliquerPreset = (slug: string) => {
     const p = getPreset(slug);
     if (verrouille(slug)) return dire(`« ${p.nom} » est dans les forfaits Studio et Pro.`, true);
-    regle({ preset: slug, autopitch: { ...p.pitch }, reglages: undefined, effets: 1 });
+    // « Original » coupe le nettoyage ; en sortir le remet, sinon on garde celui de la piste.
+    const avant = { ...PROPRE, ...son.propre }, net = p.brut ? { ...avant, actif: false } : getPreset(son.preset).brut ? { ...avant, actif: true } : son.propre;
+    regle({ preset: slug, autopitch: { ...p.pitch }, reglages: undefined, effets: 1, propre: net });
   };
   const garderMiens = (l: MonPreset[]) => { setMiens(l); localStorage.setItem('cabine.presets', JSON.stringify(l)); };
   const enregistrerPreset = () => {
@@ -549,13 +566,31 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           <button className="rond lire" aria-label={etat === 'joue' ? 'Arrêter' : 'Lire'} disabled={rec || occupe} onClick={lire}><svg viewBox="0 0 20 20" aria-hidden>{etat === 'joue' ? <path d="M4 4h12v12H4z" /> : <path d="M5 2v16l13-8z" />}</svg></button>
     </>
   );
+  const poserBoucle = (b: Boucle) => modifier((p) => ({ ...p, boucle: b }));
   const timeline = (
       <Timeline projet={projet} choisie={choisie} clipId={clipId} rec={rec} cible={rec ? cible : null} aimant={aimant} zoomRef={zoomer}
         onChoisir={(t, c) => { setChoisie(t); setClipId(c); }} onPlacer={placer}
         onClip={(c) => editer(remplacer(projetRef.current.pistes, c))}
+        onBoucle={poserBoucle}
         onCopie={(c) => { const n = { ...c, id: uid() }; editer(projetRef.current.pistes.map((t) => (t.clips.some((x) => x.id === c.id) ? { ...t, clips: [...t.clips, n] } : t))); setClipId(n.id); }} onRegler={reglerLa}>
         {avance && !rec && <button className="ajout" aria-pressed={onglet === 'piste'} onClick={() => pisteVide()}><svg viewBox="0 0 20 20" aria-hidden><path d="M10 4v12M4 10h12" /></svg>Ajouter une piste</button>}
       </Timeline>
+  );
+  const basculerBoucle = () => {
+    if (boucle?.on) return poserBoucle({ ...boucle, on: false });
+    const z = clip ? calerBoucle(clip.debut, clip.debut + clip.duree, projet.bpm) : boucle ?? boucleIci(Math.min(engine.position, Math.max(0, duree - 0.1)), projet.bpm);
+    poserBoucle({ ...z, on: true });
+    if (!boucle) dire('Le passage jaune en haut tourne en boucle. Tire ses bords pour le changer.');
+  };
+  const basculerMetro = () => {
+    if (!metro && casque === 'aucun') dire('Sans casque, le micro entendra aussi le métronome.');
+    setMetro(!metro);
+  };
+  const rythme = (
+    <span className="retours">
+        <button aria-label="Lecture en boucle" aria-pressed={!!boucle?.on} disabled={rec || vide} onClick={basculerBoucle}><svg viewBox="0 0 20 20" aria-hidden><path d="M4 9V8a3 3 0 0 1 3-3h9M13 2l3 3-3 3M16 11v1a3 3 0 0 1-3 3H4M7 18l-3-3 3-3" /></svg></button>
+        <button aria-label="Métronome" aria-pressed={metro} onClick={basculerMetro}><svg viewBox="0 0 20 20" aria-hidden><path d="M7.5 3h5L16 17H4zM5 13h10M10 13l5-8" /></svg></button>
+    </span>
   );
   const retours = (
     <span className="retours">
@@ -657,6 +692,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       else if (k === 'd') fait(() => dupliquerPiste(piste));
       else if (k === 'delete' || k === 'backspace') fait(() => supprimer(piste));
     } else if (k === 's') fait(couperIci);
+    else if (k === 'c' && !vide) fait(basculerBoucle);
+    else if (k === 'm') fait(basculerMetro);
     else if ((k === 'delete' || k === 'backspace') && clip) fait(effacerClip);
   };
   const panneauAide = aide && (
@@ -703,6 +740,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             <p className="petit">Touche le bouton rouge. Après un décompte de quatre temps, c’est à toi.</p>
             <h3 style={{ margin: '16px 0 7px' }}>Tu écoutes avec quoi ?</h3>
             {ecouteAvec}
+            {(!instru || metro) && <div style={{ marginTop: 14 }}><Bascule nom="Métronome pendant la prise" on={metro} onChange={basculerMetro} /></div>}
             {paroles}
           </>
         ) : etape === 'voix' && feuille ? (
@@ -744,10 +782,11 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
             </div>
             <div className="acces">
               {retours}
+              {rythme}
               <button onClick={() => setFeuille('paroles')}>Paroles</button>
               <button onClick={() => setFeuille('casque')}>Casque</button>
               {boutonAide}
-              <button onClick={() => changerMode(true)}>Mode avancé</button>
+              <button aria-label="Mode avancé" onClick={() => changerMode(true)}>{grand ? 'Mode avancé' : 'Avancé'}</button>
             </div>
           </>
         ) : (
@@ -796,11 +835,12 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
         <div className="panneau bas">
           <div className="acces">
             {retours}
+            {rythme}
             <button onClick={() => setOnglet('instru')}>Instrus</button>
             <button onClick={() => setOnglet('micro')}>Micro</button>
             <button onClick={() => setOnglet('paroles')}>Paroles</button>
             {boutonAide}
-            <button onClick={() => changerMode(false)}>Mode simple</button>
+            <button aria-label="Mode simple" onClick={() => changerMode(false)}>{grand ? 'Mode simple' : 'Simple'}</button>
           </div>
         </div>
       ))}

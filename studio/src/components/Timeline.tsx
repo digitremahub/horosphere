@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { aimanter, finProjet, niveauClip, rogner } from '@/lib/edition';
-import type { Clip, Project, Track } from '@/lib/project';
+import type { Boucle, Clip, Project, Track } from '@/lib/project';
 
 const REGLE = 22;
 const RANG_MIN = 28, RANG_MAX = 54, PIED = 46;
@@ -36,13 +36,14 @@ function picsDe(id: string, garder: boolean, pret: () => void): Float32Array | n
 
 type Geste =
   | { mode: 'lecture'; pos: number }
+  | { mode: 'boucle'; bord: 'de' | 'a'; de: number; a: number }
   | { mode: 'deplace'; origine: Clip; clip: Clip; prise: number }
   | { mode: 'rogne'; origine: Clip; clip: Clip; bord: 'gauche' | 'droite' };
 
 export default function Timeline(props: {
   projet: Project; choisie: string | null; clipId: string | null; rec: boolean; cible: string | null; aimant: boolean;
   zoomRef: React.RefObject<(f: number) => void>; onChoisir: (piste: string | null, clip: string | null) => void;
-  onPlacer: (pos: number) => void; onClip: (c: Clip) => void; onCopie: (c: Clip) => void;
+  onPlacer: (pos: number) => void; onClip: (c: Clip) => void; onCopie: (c: Clip) => void; onBoucle?: (b: Boucle) => void;
   /** Ouvre tous les réglages d'une piste. */ onRegler?: (piste: string) => void;
   /** Sous la dernière piste. */ children?: React.ReactNode;
 }) {
@@ -128,6 +129,10 @@ export default function Timeline(props: {
       const t = instant(clientX);
       const cale = (s: number) => (a ? aimanter(s, p.bpm) : s);
       if (geste.mode === 'lecture') geste.pos = Math.max(0, Math.min(vue.current.total, t));
+      else if (geste.mode === 'boucle') {
+        const noire = 60 / p.bpm, x = Math.round(t / noire) * noire;
+        if (geste.bord === 'de') geste.de = Math.max(0, Math.min(x, geste.a - 2 * noire)); else geste.a = Math.max(x, geste.de + 2 * noire);
+      }
       else if (geste.mode === 'deplace') geste.clip = { ...geste.origine, debut: Math.max(0, cale(t - geste.prise)) };
       else geste.clip = rogner(geste.origine, geste.bord, cale(t), sources.get(geste.origine.audioId) ?? geste.origine.de + geste.origine.duree);
       sale = true;
@@ -146,6 +151,11 @@ export default function Timeline(props: {
       appui = { x: e.clientX, y: e.clientY, t: e.timeStamp, id: e.pointerId, bouge: false };
       dernierX = e.clientX;
       if (e.pointerType === 'mouse') d.setPointerCapture(e.pointerId);
+      const b = etat.current.projet.boucle;
+      if (v.regle && b?.on) {
+        const k = vue.current.pps, e1 = Math.abs(v.t - b.de) * k, e2 = Math.abs(v.t - b.a) * k;
+        if (Math.min(e1, e2) < 16) { geste = { mode: 'boucle', bord: e1 < e2 ? 'de' : 'a', de: b.de, a: b.a }; sale = true; return; }
+      }
       if (v.regle) { geste = { mode: 'lecture', pos: v.t }; sale = true; return; }
       const choisi = v.piste?.clips.find((x) => x.id === etat.current.clipId);
       if (choisi) {
@@ -178,6 +188,7 @@ export default function Timeline(props: {
       geste = null; appui = null; sale = true;
       if (e.type === 'pointercancel') return;
       if (fini?.mode === 'lecture') etat.current.onPlacer(fini.pos);
+      else if (fini?.mode === 'boucle') etat.current.onBoucle?.({ de: fini.de, a: fini.a, on: true });
       else if (fini?.mode === 'deplace' && e.altKey && fini.clip.debut !== fini.origine.debut) etat.current.onCopie(fini.clip);
       else if (fini && (fini.clip.debut !== fini.origine.debut || fini.clip.duree !== fini.origine.duree)) etat.current.onClip(fini.clip);
       else if (tape) {
@@ -245,12 +256,20 @@ export default function Timeline(props: {
         for (let i = Math.floor(sl / k / pas); i * pas * k - sl < W; i++) g.fillRect(i * pas * k - sl, REGLE, 1, H);
       }
 
+      const bo = geste?.mode === 'boucle' ? geste : p.boucle?.on ? p.boucle : null;
+      if (bo && !enPrise) {
+        const x1 = bo.de * k - sl, x2 = bo.a * k - sl;
+        g.fillStyle = '#f5b83d40'; g.fillRect(x1, 0, x2 - x1, REGLE);
+        g.fillStyle = '#f5b83d'; g.fillRect(x1, REGLE - 2, x2 - x1, 2);
+        g.beginPath(); g.roundRect(x1 - 2, 2, 5, REGLE - 4, 2); g.roundRect(x2 - 3, 2, 5, REGLE - 4, 2); g.fill();
+      }
+
       p.pistes.forEach((t, i) => {
         const y = REGLE + i * vue.current.rang;
         g.fillStyle = t.id === etat.current.choisie ? '#3a1720' : i % 2 ? '#2b0f16' : '#22090f00'; g.globalAlpha = 0.7; g.fillRect(0, y, W, vue.current.rang); g.globalAlpha = 1;
         const efface = t.muet || (p.pistes.some((o) => o.solo) && !t.solo);
         for (const brut of t.clips) {
-          const tenu = geste && geste.mode !== 'lecture' && geste.origine.id === brut.id;
+          const tenu = geste && 'origine' in geste && geste.origine.id === brut.id;
           const cl = tenu ? (geste as { clip: Clip }).clip : brut;
           const x0 = cl.debut * k - sl, w = cl.duree * k;
           if (x0 > W || x0 + w < 0) continue;
@@ -277,7 +296,7 @@ export default function Timeline(props: {
             g.fillStyle = '#22090f'; g.fillRect(x0 + 3.5, hy + hh / 2 - 6, 1.5, 12); g.fillRect(x0 + w - 4.5, hy + hh / 2 - 6, 1.5, 12);
           }
           g.globalAlpha = 1;
-          if (tenu && geste && geste.mode !== 'lecture') {
+          if (tenu && geste && 'origine' in geste) {
             const o = geste.origine;
             const e = geste.mode === 'deplace' ? cl.debut - o.debut : cl.duree - o.duree;
             const txt = `${e < 0 ? '−' : '+'} ${Math.abs(e) < 1 ? `${Math.round(Math.abs(e) * 1000)} ms` : `${Math.abs(e).toFixed(2).replace('.', ',')} s`}`;
