@@ -400,5 +400,5 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 @media (min-width: 1000px) { .voile { align-items: center; } .boite { border-radius: 16px; } .a-deux { margin-left: auto; } .a-deux + .compte { margin-left: 0; } }
 
 /* La piste reste sous la main sur les écrans de réglage */
-.tl.mini { flex: 0 0 78px; min-height: 0; overflow: hidden; border-bottom: 1px solid var(--trait); }
-.tl.mini .piste-nom small::after { content: ' ▾'; }
+.tl.mini { flex: none; min-height: 0; max-height: 38%; overflow-y: auto; border-bottom: 1px solid var(--trait); }
+.tl.mini .piste-nom[aria-pressed=true] { background: var(--fond-3); }

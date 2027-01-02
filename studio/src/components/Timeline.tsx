@@ -1,11 +1,11 @@
 'use client';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { engine } from '@/audio/engine';
 import { aimanter, finProjet, niveauClip, rogner } from '@/lib/edition';
 import type { Boucle, Clip, Project, Track } from '@/lib/project';
 
 const REGLE = 22;
-const RANG_MIN = 28, RANG_MAX = 54, PIED = 46;
+const RANG_MIN = 28, RANG_MAX = 54, PIED = 46, BANDEAU = 232;
 const COULEURS = ['#f59ab5', '#8fd3b6', '#93b9f0', '#f08a5d', '#c9b6f2', '#e6d36a'];
 export const couleur = (t: Track, i: number) => (t.type === 'instru' ? '#e9d5bf' : COULEURS[i % COULEURS.length]);
 const APPUI = 320; // ms avant qu'un doigt posé attrape un morceau
@@ -46,27 +46,25 @@ export default function Timeline(props: {
   onPlacer: (pos: number) => void; onClip: (c: Clip) => void; onCopie: (c: Clip) => void; onBoucle?: (b: Boucle) => void;
   /** Ouvre tous les réglages d'une piste. */ onRegler?: (piste: string) => void;
   /** Sous la dernière piste. */ children?: React.ReactNode;
-  /** Bandeau réduit à cette seule piste, pour la garder sous la main ailleurs. */ seule?: string;
-  /** Dans le bandeau, toucher le nom passe à la piste suivante. */ onSuivante?: () => void;
+  /** Toutes les pistes en lignes fines, pour les garder sous la main sur les écrans de réglage. */ bandeau?: boolean;
 }) {
-  const { choisie, rec, cible, seule } = props;
-  const projet = useMemo(() => (seule ? { ...props.projet, pistes: props.projet.pistes.filter((t) => t.id === seule) } : props.projet), [props.projet, seule]);
-  // La couleur et la durée restent celles du morceau entier.
-  const teinte = (t: Track) => couleur(t, etat.current.tout.pistes.findIndex((x) => x.id === t.id));
+  const { projet, choisie, rec, cible, bandeau } = props;
   const cadre = useRef<HTMLDivElement>(null);
   const enPlus = (rec && !cible) || !projet.pistes.length;
   const defile = useRef<HTMLDivElement>(null);
   const toile = useRef<HTMLCanvasElement>(null);
-  const etat = useRef({ ...props, tout: props.projet });
-  etat.current = { ...props, projet, tout: props.projet };
+  const etat = useRef(props);
+  etat.current = props;
   const [zoom, setZoom] = useState(1);
   const [large, setLarge] = useState(300);
-  const total = Math.max(20, finProjet(props.projet) + 4);
+  const total = Math.max(20, finProjet(projet) + 4);
   const pps = Math.min(Math.max(ZOOM_MAX, large / total), (large / total) * zoom);
   const [hauteur, setHauteur] = useState(0);
   const rangs = projet.pistes.length + (enPlus ? 1 : 0);
   // Les rangées rétrécissent pour que toutes les pistes tiennent d'un coup d'œil.
-  const rangH = Math.round(Math.max(RANG_MIN, Math.min(RANG_MAX, (hauteur - REGLE - (props.children ? PIED : 0)) / rangs)));
+  // En bandeau, les lignes s'affinent pour que tout tienne ; au-delà d'une dizaine, on fait défiler.
+  const rangH = bandeau ? Math.round(Math.max(20, Math.min(34, (BANDEAU - REGLE) / rangs)))
+    : Math.round(Math.max(RANG_MIN, Math.min(RANG_MAX, (hauteur - REGLE - (props.children ? PIED : 0)) / rangs)));
   const vue = useRef({ pps, total, rang: rangH });
   const ancre = useRef<{ t: number; x: number } | null>(null);
   const haut = REGLE + rangs * rangH;
@@ -280,7 +278,7 @@ export default function Timeline(props: {
           if (x0 > W || x0 + w < 0) continue;
           const sel = cl.id === clipId, hy = y + 2 - (tenu ? 2 : 0), hh = vue.current.rang - 4;
           g.globalAlpha = efface ? 0.3 : 1;
-          g.fillStyle = teinte(t);
+          g.fillStyle = couleur(t, i);
           g.beginPath(); g.roundRect(x0 + 0.5, hy, Math.max(2, w - 1), hh, 5); g.fill();
           const pk = picsDe(cl.audioId, t.type === 'instru', () => { sale = true; });
           if (pk) {
@@ -314,7 +312,7 @@ export default function Timeline(props: {
       if (!enPrise) p.pistes.forEach((t, i) => {
         if (t.clips.length) return;
         const sy = REGLE + i * vue.current.rang;
-        g.strokeStyle = teinte(t); g.globalAlpha = 0.6; g.setLineDash([5, 4]); g.lineWidth = 1;
+        g.strokeStyle = couleur(t, i); g.globalAlpha = 0.6; g.setLineDash([5, 4]); g.lineWidth = 1;
         g.beginPath(); g.roundRect(3, sy + 3, W - 8, vue.current.rang - 6, 5); g.stroke();
         g.setLineDash([]); g.globalAlpha = 1;
         g.fillStyle = '#d8b3ae'; g.fillText('Vide, prête à enregistrer', 14, sy + vue.current.rang / 2 + 4);
@@ -357,11 +355,11 @@ export default function Timeline(props: {
   useEffect(() => { redessiner.current(); }, [projet, choisie, large, haut]);
 
   return (
-    <div className={seule ? 'tl mini' : 'tl'} ref={cadre}>
+    <div className={bandeau ? 'tl mini' : 'tl'} ref={cadre} style={bandeau ? { height: REGLE + rangs * rangH } : undefined}>
       <div className="tl-noms" data-serre={rangH < 36} style={{ '--rang': `${rangH}px` } as React.CSSProperties}>
         {projet.pistes.map((t, i) => (
-          <div key={t.id} className="piste-ligne" data-choisie={t.id === choisie} style={{ '--c': couleur(t, props.projet.pistes.findIndex((x) => x.id === t.id)) } as React.CSSProperties}>
-          <button className="piste-nom" data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => (seule ? props.onSuivante?.() : props.onChoisir(t.id === choisie ? null : t.id, null))}>
+          <div key={t.id} className="piste-ligne" data-choisie={t.id === choisie} style={{ '--c': couleur(t, i) } as React.CSSProperties}>
+          <button className="piste-nom" data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
             <i /><span><span>{t.nom}</span><small>{t.auteur ? (t.type === 'instru' ? 'Instru partagée' : 'Autre artiste') : t.type === 'instru' ? t.source ?? 'Instru' : 'Voix'}</small></span>
           </button>
           {props.onRegler && !rec && <button className="piste-regler" aria-label={`Réglages, ${t.nom}`} onClick={() => props.onRegler!(t.id)}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 6h7M14 6h3M3 14h3M10 14h7" /><circle cx="12" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg></button>}

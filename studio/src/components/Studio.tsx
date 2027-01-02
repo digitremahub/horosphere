@@ -620,19 +620,19 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
         )}
     </div>
   );
-  /** La piste qu'on garde sous les yeux quand la vue complète n'est pas là. */
-  const suivie = piste?.clips.length ? piste : voix?.clips.length ? voix : projet.pistes.find((t) => t.clips.length);
-  const suivante = () => {
-    const l = projet.pistes.filter((t) => t.clips.length), t = l[(l.findIndex((x) => x.id === suivie?.id) + 1) % l.length];
-    if (!t || t.id === suivie?.id) return dire('C’est la seule piste pour l’instant.');
+  /** Dans le bandeau, la piste touchée devient celle que les réglages affichent. */
+  const suivie = piste ?? voix ?? projet.pistes[0];
+  const viser = (id: string | null, c: string | null) => {
+    const t = projet.pistes.find((x) => x.id === (id ?? suivie?.id));
+    if (!t) return;
     setChoisie(t.id);
-    setClipId(null);
+    setClipId(c);
     if (onglet === 'voix' || onglet === 'fx') setOnglet(t.type === 'instru' ? 'fx' : 'voix');
   };
-  const bandeau = !rec && suivie && (
+  const bandeau = !rec && projet.pistes.some((t) => t.clips.length) && (
     <>
-      <Timeline seule={suivie.id} onSuivante={suivante} projet={projet} choisie={suivie.id} clipId={clipId} rec={false} cible={null} aimant={aimant} zoomRef={zoomer}
-        onChoisir={(t, c) => { setChoisie(t ?? suivie.id); setClipId(c); }} onPlacer={placer}
+      <Timeline bandeau projet={projet} choisie={suivie?.id ?? null} clipId={clipId} rec={false} cible={null} aimant={aimant} zoomRef={zoomer}
+        onChoisir={viser} onPlacer={placer}
         onClip={(c) => editer(remplacer(projetRef.current.pistes, c))}
         onBoucle={poserBoucle}
         onCopie={(c) => { const n = { ...c, id: uid() }; editer(projetRef.current.pistes.map((t) => (t.clips.some((x) => x.id === c.id) ? { ...t, clips: [...t.clips, n] } : t))); setClipId(n.id); }} />
