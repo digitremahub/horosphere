@@ -230,7 +230,8 @@ export default function Timeline(props: {
       const pos = geste?.mode === 'lecture' ? geste.pos : engine.position;
       if (enPrise && engine.entree) {
         engine.entree.getFloatTimeDomainData(micro);
-        niveaux.push([pos, micro.reduce((m, v) => Math.max(m, Math.abs(v)), 0)]);
+        const v = micro.reduce((m, x) => Math.max(m, Math.abs(x)), 0), dernier = niveaux.at(-1);
+        if (dernier && pos - dernier[0] < 0.05) dernier[1] = Math.max(dernier[1], v); else niveaux.push([pos, v]);
       } else if (niveaux.length) niveaux.length = 0;
       let xt = pos * k - d.scrollLeft;
       if (engine.joue && avaitTete && xt > W - 2) { d.scrollLeft += W * 0.8; xt = pos * k - d.scrollLeft; }
@@ -321,7 +322,16 @@ export default function Timeline(props: {
       const y = REGLE + (ici < 0 ? p.pistes.length : ici) * vue.current.rang;
       if (enPrise) {
         g.fillStyle = '#ff4b33';
-        for (const [t, v] of niveaux) { const h = Math.max(1, Math.min(1, v * 1.3) * (vue.current.rang - 12)); g.fillRect(t * k - sl, y + (vue.current.rang - h) / 2, 2, h); }
+        // Une barre par colonne visible : le dessin ne doit pas coûter plus cher à la
+        // fin du morceau qu'au début, sinon le téléphone sature et ferme la page.
+        const barre = (x: number, v: number) => { const h = Math.max(1, Math.min(1, v * 1.3) * (vue.current.rang - 12)); g.fillRect(x, y + (vue.current.rang - h) / 2, 2, h); };
+        let col = -Infinity, haut = 0;
+        for (const [t, v] of niveaux) {
+          const x = Math.floor((t * k - sl) / 3) * 3;
+          if (x < -3 || x > W) continue;
+          if (x !== col) { if (col > -Infinity) barre(col, haut); col = x; haut = v; } else haut = Math.max(haut, v);
+        }
+        if (col > -Infinity) barre(col, haut);
       } else if (!p.pistes.length) { g.fillStyle = '#d8b3ae'; g.fillText('Ta première piste arrive ici', 12, y + vue.current.rang / 2 + 4); }
       g.fillStyle = '#fbeee2';
       g.fillRect(xt - 1, 0, 2, H);
