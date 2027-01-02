@@ -329,7 +329,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       if (!prise.etroit) dire(`Casque Bluetooth détecté : règle son retard dans « ${avance ? 'Micro' : 'Casque'} », sinon ta voix tombera à côté de l’instru.`);
     }
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}${engine.incidents.length ? `. Coupures : ${engine.incidents.slice(0, 6).join(', ')}` : ''}`);
-    if (engine.incidents.some((i) => i.startsWith('micro coupé'))) dire('Le téléphone a coupé le micro pendant la prise. Ce qui a été capté est gardé.');
+    // Dit tout de suite, avec l'heure : c'est ce qu'il faut rapporter pour trouver la cause.
+    if (engine.incidents.length) dire(`Coupure pendant la prise : ${engine.incidents.slice(0, 3).join(', ')}. Ce qui a été capté est gardé.`);
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
     viderSecours().catch(() => {});
     const r = aRefaire.current, ancienne = r && projetRef.current.pistes.find((x) => x.id === r.piste && x.clips.some((c) => c.id === r.clip));

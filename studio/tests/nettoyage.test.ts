@@ -1,3 +1,4 @@
+import { muets } from '../src/audio/secours.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -97,4 +98,10 @@ test('la netteté avance les mots, sans gonfler les « s »', () => {
   const sans = nettoyer(sourd, SR, { ...PROPRE, nettete: 0 }), avec = nettoyer(sourd, SR, { ...PROPRE, nettete: 0.5 });
   assert.ok(part(avec) > part(sans) + 2, `${part(sans)} → ${part(avec)}`);
   assert.ok(avec.every((v) => Math.abs(v) <= 0.971));
+});
+test('un micro décroché se reconnaît à son silence parfait', () => {
+  const m = (v: number) => ({ data: [new Float32Array(8).fill(v)], start: 0 });
+  assert.ok(muets([]));
+  assert.ok(muets([m(0), m(0)]));
+  assert.ok(!muets([m(0), m(0.00001)]));
 });

@@ -9,7 +9,7 @@ import { FORCES, lufs, type Bilan } from './mastering.ts';
 import { PROPRE } from './nettoyage.ts';
 import { bip, decrire, mesurerRetard, remplacant, type Casque, type Micro } from './micro.ts';
 import { bandeEtroite, meilleurCanal } from './prise.ts';
-import { noterSecours, verrouiller, viderSecours, type Entete, type Morceau } from './secours.ts';
+import { noterSecours, muets, verrouiller, viderSecours, type Entete, type Morceau } from './secours.ts';
 import { lireAudio, type AudioData } from './store.ts';
 
 const toBuffer = (a: AudioData, canaux = a.canaux) => {
@@ -543,13 +543,26 @@ export class Engine {
   private proteger(ctx: AudioContext, entete: Entete, morceaux: Morceau[]): () => Promise<unknown> {
     const lacher = verrouiller();
     let ecrits = 0, suite: Promise<unknown> = viderSecours().then(() => noterSecours({ entete }));
+    // Micro décroché sans prévenir (fréquent en Bluetooth) : on le rouvre, deux fois au plus.
+    let vus = 0, silences = 0, essais = 0;
+    const ecouter = () => {
+      const r = this.rec, neufs = morceaux.slice(vus);
+      vus = morceaux.length;
+      // Sans casque, l'anti-bruit du téléphone peut rendre un vrai silence : on ne conclut rien.
+      silences = r && r.casque !== 'aucun' && ctx.state === 'running' && !document.hidden && muets(neufs) ? silences + 1 : 0;
+      if (silences < 2 || essais >= 2 || !r) return;
+      silences = 0;
+      essais++;
+      this.incident('micro muet');
+      void this.reprendreMicro(r.stream);
+    };
     const ecrire = () => {
       const l = morceaux.slice(ecrits);
       ecrits = morceaux.length;
       // Téléphone plein : la prise continue en mémoire, sans filet.
       if (l.length) suite = suite.then(() => noterSecours({ morceaux: l })).catch(() => {});
     };
-    const iv = setInterval(ecrire, 2000);
+    const iv = setInterval(() => { ecouter(); ecrire(); }, 2000);
     const reveiller = () => { if (ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => {}); };
     const change = () => { if (ctx.state !== 'running') { this.incident('son suspendu par le téléphone'); reveiller(); } };
     const visible = () => { if (document.hidden) { this.incident('app en arrière-plan'); ecrire(); } else reveiller(); };
@@ -567,16 +580,24 @@ export class Engine {
 
   private surveiller(stream: MediaStream) {
     const t = stream.getAudioTracks()[0];
-    t.onmute = () => this.incident('micro pris par une autre app');
+    t.onmute = () => {
+      this.incident('micro pris par une autre app');
+      // S'il ne revient pas tout seul, on le rouvre.
+      setTimeout(() => { if (t.muted) void this.reprendreMicro(stream); }, 2500);
+    };
     t.onended = () => { void this.reprendreMicro(stream); };
     if (t.readyState === 'ended') void this.reprendreMicro(stream);
   }
 
   /** Micro coupé (appel, casque débranché…) : on le rouvre et la prise continue, calée. */
+  private reprise?: MediaStream;
   private async reprendreMicro(perdu: MediaStream) {
     const r = this.rec;
-    if (!r || !this.ctx || r.stream !== perdu) return;
+    if (!r || !this.ctx || r.stream !== perdu || this.reprise === perdu) return;
+    this.reprise = perdu;
     this.incident('micro coupé');
+    // L'ancien micro se ferme d'abord : encore ouvert, il peut bloquer le nouveau.
+    perdu.getTracks().forEach((x) => x.stop());
     for (let i = 0; i < 8; i++) {
       try {
         const { stream } = await this.ouvrirMicro(r.casque);

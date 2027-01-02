@@ -28,6 +28,10 @@ export async function lireSecours(): Promise<{ entete: Entete; morceaux: Morceau
   return entete && morceaux.length ? { entete, morceaux } : null;
 }
 
+/** Aucun son arrivé, ou un silence numérique parfait (un vrai micro a toujours
+ *  un peu de souffle) : le micro a décroché sans le dire. */
+export const muets = (morceaux: Morceau[]) => morceaux.every((m) => m.data.every((c) => c.every((v) => v === 0)));
+
 /** Verrou tenu pendant la prise : un autre onglet ne doit pas « récupérer »
  *  une prise encore en cours. Il tombe tout seul si la page meurt. */
 export function verrouiller(): () => void {
