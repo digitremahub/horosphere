@@ -13,6 +13,7 @@ import { PROPRE } from '@/audio/nettoyage';
 import type { Gamme } from '@/audio/pitch';
 import { MASTERINGS, NOTES, FINITION, NEUTRE, PRESETS, RACK, getPreset, reglagesDe, retoucher, valeursDe, type Cle, type Molettes, type Finition, type MonPreset, type Reglages, type VoicePreset } from '@/lib/presets';
 import { aimanter, boucleIci, calerBoucle, couper, decalerPiste, deplacer, dupliquer, effacer, finProjet, remplacer, nomPiste, pisteLibre } from '@/lib/edition';
+import { proteger } from '@/lib/collab';
 import { uid, type Boucle, type Clip, type Track } from '@/lib/project';
 import { message, temps, useApp } from './ctx';
 import Pub from './Pub';
@@ -93,7 +94,7 @@ const lu = (v: number) => v.toFixed(1).replace('.', ',').replace('-', '−');
 export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   const { projet, modifier, plan, dire, aller } = useApp();
   const [etat, setEtat] = useState<'arret' | 'prepare' | 'joue' | 'rec'>('arret');
-  const [choisie, setChoisie] = useState<string | null>(projet.pistes.find((t) => t.type === 'voix')?.id ?? null);
+  const [choisie, setChoisie] = useState<string | null>(projet.pistes.find((t) => t.type === 'voix' && !t.auteur)?.id ?? null);
   // Réglages de la prochaine prise : elle reprend les derniers utilisés.
   const [prochaine, setProchaine] = useState<Son>(() => sonDe(projet.pistes.findLast((t) => t.type === 'voix')));
   const [miens, setMiens] = useState<MonPreset[]>([]);
@@ -202,7 +203,13 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
   };
   /** Toute modification des pistes passe ici, donc s'annule. `cle` regroupe
    *  les mouvements continus d'un même curseur. */
-  const editer = (pistes: Track[], cle = '') => {
+  const protege = (pistes: Track[]) => {
+    const r = proteger(projetRef.current.pistes, pistes);
+    if (r.refuse) dire('Cette piste est à l’autre artiste : tu peux seulement régler son volume ou la couper.');
+    return r.pistes;
+  };
+  const editer = (voulu: Track[], cle = '') => {
+    const pistes = protege(voulu);
     const h = histo();
     if (!cle || h.cle !== cle || Date.now() - h.quand > 900) h.avant = [...h.avant.slice(-49), projetRef.current.pistes];
     h.apres = [];
@@ -216,7 +223,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     if (!cible) return;
     h[sens === 'avant' ? 'apres' : 'avant'].push(projet.pistes);
     h.cle = '';
-    modifier((p) => ({ ...p, pistes: cible }));
+    modifier((p) => ({ ...p, pistes: protege(cible) }));
   };
   const majPiste = (id: string, x: Partial<Track>) => editer(projetRef.current.pistes.map((t) => (t.id === id ? { ...t, ...x } : t)), id + Object.keys(x));
   const ajouter = async (b: AudioBuffer, t: Partial<Track> & Pick<Track, 'nom' | 'type'>, debut = 0) => {
@@ -513,7 +520,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     } catch (e) { dire(message(e)); }
   };
   // Sans piste de voix choisie, on règle la dernière : ça s'entend toujours.
-  const voix = piste?.type === 'voix' ? piste : projet.pistes.findLast((t) => t.type === 'voix');
+  const voix = piste?.type === 'voix' ? piste : projet.pistes.findLast((t) => t.type === 'voix' && !t.auteur);
   const son = voix ? sonDe(voix) : prochaine;
   const base = getPreset(son.preset);
   const retouche = Object.keys(son.reglages ?? {}).length > 0;
@@ -614,7 +621,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     </div>
   );
   const prises = projet.pistes.filter((t) => t.type === 'voix' && t.clips.length), instru = projet.pistes.find((t) => t.type === 'instru');
-  const derniere = voix?.clips.length ? voix : prises.at(-1), finVoix = prises.length ? Math.max(...prises.flatMap((t) => t.clips.map((c) => c.debut + c.duree))) : 0;
+  const derniere = voix?.clips.length && !voix.auteur ? voix : prises.findLast((t) => !t.auteur), finVoix = prises.length ? Math.max(...prises.flatMap((t) => t.clips.map((c) => c.debut + c.duree))) : 0;
   const ouverts = PRESETS.filter((p) => !verrouille(p.slug)), fermes = PRESETS.length - ouverts.length;
   const vuePistes = !avance && !rec && etape === 'voix' && prises.length > 0 && !feuille;
   const champParoles = <textarea className="texte" aria-label="Paroles" rows={9} placeholder="Une phrase par ligne. Elles s’affichent pendant que tu enregistres." value={projet.paroles} onChange={(e) => modifier((p) => ({ ...p, paroles: e.target.value }))} />;
@@ -762,6 +769,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
                     {fermes > 0 && <button className="lien" style={{ marginTop: 2 }} onClick={() => aller('forfaits')}>{fermes} autres sons avec le forfait Studio</button>}
                   </>
                 )}
+                {piste.auteur && <p className="petit">Piste de l’autre artiste : tu règles seulement ce que tu entends (volume, balance, couper, écouter seule).</p>}
                 <div className="molettes trois">
                   <Molette nom="Volume" v={piste.volume} min={0} max={1.5} pas={0.01} defaut={piste.type === 'instru' ? 0.8 : 1} affiche={pct(piste.volume)} onChange={(volume) => majPiste(piste.id, { volume })} />
                   {piste.type === 'voix' && <Molette nom="Effets" v={son.effets} min={0} max={1.5} pas={0.05} defaut={1} affiche={pct(son.effets)} onChange={(effets) => regle({ effets })} />}
@@ -863,7 +871,8 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
       )}
       {(ouverte || (onglet === 'piste' && !rec)) && (
           <div className={onglet === 'piste' ? 'panneau bas' : 'panneau'} role="tabpanel" key={onglet}>
-            {onglet === 'piste' && (
+            {dePiste && piste.auteur && <p className="petit">Piste de l’autre artiste : tu règles seulement ce que tu entends (volume, balance, couper, écouter seule).</p>}
+          {onglet === 'piste' && (
               <>
                 <div className="rangee entre" style={{ marginBottom: 7 }}><h3>{pisteNue ? `« ${piste.nom} » est prête` : 'Nouvelle piste'}</h3><span className="rangee">{pisteNue && <button className="mini" onClick={() => { supprimer(piste); setOnglet(null); }}>Supprimer</button>}<button className="mini" onClick={() => setOnglet(null)}>Fermer</button></span></div>
                 {pisteNue && <label className="champ" style={{ margin: '0 0 10px' }}>Nom de la piste<input key={piste.id} defaultValue={piste.nom} maxLength={40} enterKeyHint="done" onFocus={(e) => e.target.select()} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} onChange={(e) => { const nom = e.target.value.trim(); if (nom) majPiste(piste.id, { nom }); }} /></label>}

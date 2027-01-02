@@ -386,3 +386,15 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 .retours button[aria-pressed=true] svg { stroke-width: 2.3; }
 @media (max-width: 420px) { .acces { gap: 0; } .acces > button { padding: 0 5px; } .acces .retours button { width: 31px; } }
 @media (max-width: 385px) { .panneau.bas { padding-left: 6px; padding-right: 6px; } .acces > button { padding: 0 3px; font-size: 12px; } .acces .retours button { width: 28px; } }
+
+/* À deux */
+.a-deux { width: 34px; height: 30px; flex: none; display: grid; place-items: center; color: var(--texte-2); }
+.a-deux[data-on=true] { color: var(--soleil); }
+.a-deux svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.voile { position: fixed; inset: 0; z-index: 30; display: grid; align-items: end; justify-items: center; background: #0009; }
+.boite { width: min(100%, 460px); max-height: 90%; overflow-y: auto; padding: 18px 16px calc(16px + env(safe-area-inset-bottom)); background: var(--fond-2); border-radius: 16px 16px 0 0; display: flex; flex-direction: column; gap: 10px; }
+.boite h2 { font-size: 18px; }
+.boite p { line-height: 1.45; }
+.boite .grand { margin-top: 0; }
+.lien-invite { overflow-wrap: anywhere; user-select: all; }
+@media (min-width: 1000px) { .voile { align-items: center; } .boite { border-radius: 16px; } .a-deux { margin-left: auto; } .a-deux + .compte { margin-left: 0; } }

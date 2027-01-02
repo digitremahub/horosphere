@@ -57,3 +57,7 @@ L'audio est traité sur le téléphone et ne coûte rien au serveur.
 - `src/audio/nettoyage.ts` : RNNoise (`public/rnnoise.wasm`, Apache-2.0) repère la voix, `profond.ts` passe DeepFilterNet3 (`public/voix-profonde.bin`, MIT, 12 Mo gardés sur l'appareil) avec un dosage selon le bruit, ou à défaut un filtre spectral, puis dé-esseur et volume régulier, appliqués dans `voix.worker.ts` avant l'AutoPitch. La prise brute n'est jamais modifiée.
 - `src/lib/edition.ts` : montage non destructif (déplacer, couper, rogner, dupliquer).
 - `/api/proprietaire?cle=…` : passe un navigateur en Pro. La clé est dans `PROPRIETAIRE_CLE`, jamais dans le dépôt.
+
+## À deux
+
+Deux artistes partagent un morceau par un lien `/#collab=…`, sans compte. Chacun ne publie que ses pistes ; les prises voyagent sans perte (16 bits, gzip) dans un stockage Vercel Blob privé. Les morceaux sans activité depuis 60 jours sont effacés. Sans stockage configuré, le bouton n’apparaît pas.

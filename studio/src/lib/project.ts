@@ -38,6 +38,8 @@ export type Track = {
   place?: number;
   /** Instru : baisse pendant que la voix parle, en dB. */
   esquive?: number;
+  /** Piste de l'autre artiste d'une collaboration (son identifiant). Absent = la mienne. */
+  auteur?: string;
   /** Réglages qui changent au fil du morceau ; ils remplacent alors la molette. */
   evolutions?: Evolutions;
   /** Instru de l'app ou fichier d'où vient le son. */
@@ -60,6 +62,8 @@ export type Project = {
   finition?: Finition;
   /** Passage rejoué en boucle, en secondes. */
   boucle?: Boucle;
+  /** Morceau partagé à deux : salon sur le serveur et mon identifiant dedans. */
+  collab?: { salon: string; moi: string; hote: boolean };
   pistes: Track[];
   modifie: number;
 };

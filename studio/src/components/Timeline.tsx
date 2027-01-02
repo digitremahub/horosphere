@@ -357,7 +357,7 @@ export default function Timeline(props: {
         {projet.pistes.map((t, i) => (
           <div key={t.id} className="piste-ligne" data-choisie={t.id === choisie} style={{ '--c': couleur(t, i) } as React.CSSProperties}>
           <button className="piste-nom" data-muette={t.muet} aria-pressed={t.id === choisie} onClick={() => props.onChoisir(t.id === choisie ? null : t.id, null)}>
-            <i /><span><span>{t.nom}</span><small>{t.type === 'instru' ? t.source ?? 'Instru' : 'Voix'}</small></span>
+            <i /><span><span>{t.nom}</span><small>{t.auteur ? (t.type === 'instru' ? 'Instru partagée' : 'Autre artiste') : t.type === 'instru' ? t.source ?? 'Instru' : 'Voix'}</small></span>
           </button>
           {props.onRegler && !rec && <button className="piste-regler" aria-label={`Réglages, ${t.nom}`} onClick={() => props.onRegler!(t.id)}><svg viewBox="0 0 20 20" aria-hidden><path d="M3 6h7M14 6h3M3 14h3M10 14h7" /><circle cx="12" cy="6" r="2" /><circle cx="8" cy="14" r="2" /></svg></button>}
           </div>

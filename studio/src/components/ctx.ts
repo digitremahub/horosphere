@@ -5,7 +5,7 @@ import type { Project } from '@/lib/project';
 
 export type Moi = {
   email: string | null; plan: PlanSlug; clipsUtilises: number;
-  configure: { comptes: boolean; video: boolean; paiement: boolean };
+  configure: { comptes: boolean; video: boolean; paiement: boolean; collab: boolean };
 };
 export type Vue = 'studio' | 'clip' | 'partage' | 'forfaits';
 export type Ctx = {

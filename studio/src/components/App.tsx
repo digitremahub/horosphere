@@ -8,6 +8,8 @@ import { PLANS } from '@/lib/plans';
 import { nouveauProjet, type Project } from '@/lib/project';
 import { AppCtx, api, message, type Moi, type Vue } from './ctx';
 import Clip from './Clip';
+import Collab from './Collab';
+import { ID, jeton, type Fiche } from '@/lib/collab';
 import Forfaits from './Forfaits';
 import Partage from './Partage';
 import Studio from './Studio';
@@ -23,7 +25,7 @@ const OCCUPE = 'Prise en cours : touche le bouton rouge pour la terminer.';
 
 export default function App() {
   const [vue, setVue] = useState<Vue>('studio');
-  const [moi, setMoi] = useState<Moi>({ email: null, plan: 'gratuit', clipsUtilises: 0, configure: { comptes: false, video: false, paiement: false } });
+  const [moi, setMoi] = useState<Moi>({ email: null, plan: 'gratuit', clipsUtilises: 0, configure: { comptes: false, video: false, paiement: false, collab: false } });
   const [projets, setProjets] = useState<Project[] | null>(null);
   const [courant, setCourant] = useState('');
   const [toast, setToast] = useState<{ m: string; forfaits?: boolean } | null>(null);
@@ -100,7 +102,13 @@ export default function App() {
   }, [ecrire]);
 
   const modifier = useCallback((f: (p: Project) => Project) => {
-    setProjets((l) => l && l.map((p) => (p.id === courant ? { ...f(p), modifie: Date.now() } : p)));
+    setProjets((l) => {
+      if (!l) return l;
+      let change = false;
+      // Rien de changé : on ne touche ni au projet ni à sa date.
+      const suite = l.map((p) => { if (p.id !== courant) return p; const n = f(p); if (n === p) return p; change = true; return { ...n, modifie: Date.now() }; });
+      return change ? suite : l;
+    });
   }, [courant]);
   const aller = useCallback((v: Vue) => { if (engine.enPrise) return dire(OCCUPE); engine.arreter(); setVue(v); }, [dire]);
 
@@ -117,6 +125,35 @@ export default function App() {
     setProjets([p, ...projets!]);
     setCourant(p.id);
   };
+  // Lien d'invitation : /#collab=<salon>. L'identifiant reste après le #, il ne
+  // part donc pas dans les journaux du serveur avec l'adresse de la page.
+  const [invite, setInvite] = useState('');
+  useEffect(() => {
+    const lire = () => {
+      const s = new URLSearchParams(location.hash.slice(1)).get('collab') ?? '';
+      if (!s) return;
+      history.replaceState(null, '', '/');
+      if (ID.test(s)) setInvite(s);
+    };
+    lire();
+    window.addEventListener('hashchange', lire);
+    return () => window.removeEventListener('hashchange', lire);
+  }, []);
+  const rejoindre = useCallback((salon: string, f: Fiche) => {
+    if (engine.enPrise) return dire(OCCUPE);
+    engine.arreter();
+    engine.placer(0);
+    const p: Project = { ...nouveauProjet(), nom: f.titre, bpm: f.bpm, tonique: f.tonique, gamme: f.gamme, collab: { salon, moi: jeton(), hote: false }, modifie: Date.now() };
+    setProjets((l) => [p, ...(l ?? [])]);
+    setCourant(p.id);
+    setVue('studio');
+  }, [dire]);
+  const ouvrirSalon = useCallback((salon: string) => {
+    const p = projets?.find((x) => x.collab?.salon === salon);
+    if (p) setCourant(p.id);
+    return !!p;
+  }, [projets]);
+
   const retirer = (id: string) => {
     const reste = projets!.filter((p) => p.id !== id);
     const l = reste.length ? reste : [nouveauProjet()];
@@ -133,6 +170,9 @@ export default function App() {
             {projets!.map((p) => <option key={p.id} value={p.id}>{p.nom || 'Sans titre'}</option>)}
             <option value="+">+ Nouveau projet</option>
           </select>
+        )}
+        {valeur && moi.configure.collab && (
+          <Collab key={courant} projet={valeur.projet} modifier={modifier} dire={dire} invite={invite} fermerInvite={() => setInvite('')} rejoindre={rejoindre} ouvrirSalon={ouvrirSalon} />
         )}
         <button className="compte" onClick={() => aller('forfaits')}>{moi.email || plan.prixCentimes ? plan.nom : 'Connexion'}</button>
       </header>
