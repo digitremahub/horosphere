@@ -648,9 +648,12 @@ export class Engine {
     this.enPrise = false;
     if (!r || !this.ctx) return null;
     this.rec = undefined;
+    this.arreter();
+    // La voix arrive en retard (surtout en Bluetooth) : ce qui vient d'être chanté
+    // est encore en route. On capte un peu après l'appui, sinon la fin est coupée.
+    await new Promise((res) => setTimeout(res, (r.retard + Math.max(0, decalageMs) / 1000) * 1000 + 350));
     r.node.port.postMessage('stop');
     await Promise.race([r.fin, new Promise((res) => setTimeout(res, 500))]);
-    this.arreter();
     await r.fermer();
     r.src.disconnect();
     r.stream.getTracks().forEach((t) => t.stop());
