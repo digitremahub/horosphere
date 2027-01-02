@@ -620,6 +620,25 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
         )}
     </div>
   );
+  /** La piste qu'on garde sous les yeux quand la vue complète n'est pas là. */
+  const suivie = piste?.clips.length ? piste : voix?.clips.length ? voix : projet.pistes.find((t) => t.clips.length);
+  const suivante = () => {
+    const l = projet.pistes.filter((t) => t.clips.length), t = l[(l.findIndex((x) => x.id === suivie?.id) + 1) % l.length];
+    if (!t || t.id === suivie?.id) return dire('C’est la seule piste pour l’instant.');
+    setChoisie(t.id);
+    setClipId(null);
+    if (onglet === 'voix' || onglet === 'fx') setOnglet(t.type === 'instru' ? 'fx' : 'voix');
+  };
+  const bandeau = !rec && suivie && (
+    <>
+      <Timeline seule={suivie.id} onSuivante={suivante} projet={projet} choisie={suivie.id} clipId={clipId} rec={false} cible={null} aimant={aimant} zoomRef={zoomer}
+        onChoisir={(t, c) => { setChoisie(t ?? suivie.id); setClipId(c); }} onPlacer={placer}
+        onClip={(c) => editer(remplacer(projetRef.current.pistes, c))}
+        onBoucle={poserBoucle}
+        onCopie={(c) => { const n = { ...c, id: uid() }; editer(projetRef.current.pistes.map((t) => (t.clips.some((x) => x.id === c.id) ? { ...t, clips: [...t.clips, n] } : t))); setClipId(n.id); }} />
+      {montage}
+    </>
+  );
   const prises = projet.pistes.filter((t) => t.type === 'voix' && t.clips.length), instru = projet.pistes.find((t) => t.type === 'instru');
   const derniere = voix?.clips.length && !voix.auteur ? voix : prises.findLast((t) => !t.auteur), finVoix = prises.length ? Math.max(...prises.flatMap((t) => t.clips.map((c) => c.debut + c.duree))) : 0;
   const ouverts = PRESETS.filter((p) => !verrouille(p.slug)), fermes = PRESETS.length - ouverts.length;
@@ -723,7 +742,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           return <li key={k}><button aria-current={etape === k ? 'step' : undefined} disabled={rec || occupe || (k === 'finir' && vide)} onClick={() => allerA(k)}><i data-fait={fait && etape !== k}>{fait && etape !== k ? <svg viewBox="0 0 12 12" aria-label="Fait"><path d="m2.5 6.5 2.5 2.5 4.5-5.5" /></svg> : i + 1}</i>{n}</button></li>;
         })}
       </ol>
-      {(rec || (etape === 'voix' && prises.length > 0 && !feuille)) && timeline}
+      {rec || (etape === 'voix' && prises.length > 0 && !feuille) ? timeline : bandeau}
       {vuePistes && montage}
 
       <div className={vuePistes || rec ? 'panneau simple bas' : 'panneau simple'} key={rec ? 'rec' : etape + feuille}>
@@ -837,6 +856,7 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
           {montage}
         </>
       )}
+      {ouverte && !grand && bandeau}
       {(!ouverte || grand) && !(onglet === 'piste' && !rec && !grand) && (rec ? (
         <div className="panneau bas"><p className="souffleur">{projet.paroles.trim() || <span className="petit">Écris tes paroles dans « Paroles » : elles s’affichent ici pendant la prise.</span>}</p></div>
       ) : (

@@ -398,3 +398,7 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 .boite .grand { margin-top: 0; }
 .lien-invite { overflow-wrap: anywhere; user-select: all; }
 @media (min-width: 1000px) { .voile { align-items: center; } .boite { border-radius: 16px; } .a-deux { margin-left: auto; } .a-deux + .compte { margin-left: 0; } }
+
+/* La piste reste sous la main sur les écrans de réglage */
+.tl.mini { flex: 0 0 78px; min-height: 0; overflow: hidden; border-bottom: 1px solid var(--trait); }
+.tl.mini .piste-nom small::after { content: ' ▾'; }
