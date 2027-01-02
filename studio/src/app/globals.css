@@ -402,3 +402,13 @@ button.molette .cadran { touch-action: auto; cursor: pointer; }
 /* La piste reste sous la main sur les écrans de réglage */
 .tl.mini { flex: none; min-height: 0; max-height: 38%; overflow-y: auto; border-bottom: 1px solid var(--trait); }
 .tl.mini .piste-nom[aria-pressed=true] { background: var(--fond-3); }
+
+/* Pendant la prise, le texte d'abord */
+@media (max-width: 999px) {
+  .tl:has(~ .panneau .souffleur) { flex: none; min-height: 0; max-height: 130px; }
+  .panneau.bas:has(.souffleur), .panneau.simple.bas:has(.souffleur) { flex: 1 1 0; max-height: none; }
+}
+/* Écran partagé avec une autre application : le texte et le bouton rouge, rien d'autre. */
+@media (max-width: 999px) and (max-height: 560px) {
+  .app:has(.souffleur) :is(.entete, .nav, .etapes, .statut, .tl, .montage) { display: none; }
+}

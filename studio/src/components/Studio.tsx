@@ -330,7 +330,9 @@ export default function Studio({ retirer }: { retirer: (id: string) => void }) {
     }
     setBilan(`Dernière prise : ${prise.micro.nom}, ${prise.etroit ? 'qualité appel' : 'pleine qualité'}${engine.incidents.length ? `. Coupures : ${engine.incidents.slice(0, 6).join(', ')}` : ''}`);
     // Dit tout de suite, avec l'heure : c'est ce qu'il faut rapporter pour trouver la cause.
-    if (engine.incidents.length) dire(`Coupure pendant la prise : ${engine.incidents.slice(0, 3).join(', ')}. Ce qui a été capté est gardé.`);
+    // Passer sur une autre application pour lire son texte n'est pas une coupure.
+    const coupures = engine.incidents.filter((i) => !i.startsWith('app en arrière-plan'));
+    if (coupures.length) dire(`Coupure pendant la prise : ${coupures.slice(0, 3).join(', ')}. Ce qui a été capté est gardé.`);
     const t = await ajouter(b, { nom: '', type: 'voix', volume: 1, ...prochaine }, depart.current);
     viderSecours().catch(() => {});
     const r = aRefaire.current, ancienne = r && projetRef.current.pistes.find((x) => x.id === r.piste && x.clips.some((c) => c.id === r.clip));
